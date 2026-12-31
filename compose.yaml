@@ -1,0 +1,28 @@
+services:
+  api:
+    build:
+      context: .
+      args:
+        BLOOD_VERSION: ${BLOOD_VERSION:-0.0.25}
+    image: blood-bank-api:local
+    container_name: blood-bank-api
+    ports:
+      - "${BANK_HOST_PORT:-8081}:8080"
+    environment:
+      BANK_API_HOST: 0.0.0.0
+      BANK_API_PORT: 8080
+      BANK_DB_PATH: /data/bank.db
+      BANK_API_KEYS: ${BANK_API_KEYS:-local-admin:admin:admin,local-readonly:viewer:readonly}
+      BANK_RATE_LIMIT_MAX: ${BANK_RATE_LIMIT_MAX:-100}
+      BANK_RATE_LIMIT_WINDOW_MS: ${BANK_RATE_LIMIT_WINDOW_MS:-60000}
+      BANK_SQLITE_READERS: ${BANK_SQLITE_READERS:-4}
+      BANK_SQLITE_BUSY_MS: ${BANK_SQLITE_BUSY_MS:-5000}
+    volumes:
+      - bank_data:/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+
+volumes:
+  bank_data:

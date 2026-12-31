@@ -1,0 +1,161 @@
+namespace bank_api.api
+
+// ── DTO <-> domain mapping ──────────────────────────────────────────────────
+
+priv fn donor_response(d: bank_api.domain.Donor) -> DonorResponse {
+    DonorResponse {
+        id: d.id,
+        name: d.name.clone(),
+        blood_type: d.blood_type.clone(),
+        phone: d.phone.clone(),
+    }
+}
+
+priv fn donation_response(d: bank_api.domain.Donation) -> DonationResponse {
+    DonationResponse {
+        id: d.id,
+        donor_id: d.donor_id,
+        units: d.units,
+        created_at: d.created_at.clone(),
+    }
+}
+
+priv fn inventory_response(i: bank_api.domain.InventoryItem) -> InventoryResponse {
+    InventoryResponse { blood_type: i.blood_type.clone(), units: i.units }
+}
+
+priv fn request_response(r: bank_api.domain.BloodRequest) -> BloodRequestResponse {
+    BloodRequestResponse {
+        id: r.id,
+        patient_name: r.patient_name.clone(),
+        blood_type: r.blood_type.clone(),
+        units: r.units,
+        status: r.status.clone(),
+        created_at: r.created_at.clone(),
+    }
+}
+
+priv fn audit_response(a: bank_api.domain.AuditLog) -> AuditLogResponse {
+    AuditLogResponse {
+        id: a.id,
+        actor: a.actor.clone(),
+        action: a.action.clone(),
+        entity: a.entity.clone(),
+        entity_id: a.entity_id,
+        details: a.details.clone(),
+        created_at: a.created_at.clone(),
+    }
+}
+
+// ── Transport adapter ───────────────────────────────────────────────────────
+
+/// Adapts HTTP contract operations to application use cases.
+pub layer BankApiLive: BankApi needs {
+    bank_api.services.BankService,
+    AuthService,
+} {
+    fn health() -> HealthResponse {
+        try {
+            bank_api.services.BankService.health()?
+        } catch {
+            err => {
+                let msg: str = std.text.show(err)
+                return HealthResponse { status: "degraded", database: "unavailable: ${msg}" }
+            },
+        }
+        HealthResponse { status: "ok", database: "ok" }
+    }
+
+    fn list_donors(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> DonorListResponse fails { bank_api.domain.DomainError } {
+        let page = bank_api.services.BankService.list_donors(limit, offset)?
+        let items: Vec<DonorResponse> = []
+        for donor in page.items { items.push(donor_response(donor)) }
+        DonorListResponse {
+            items,
+            total: page.total,
+            limit: page.limit,
+            offset: page.offset,
+        }
+    }
+
+    fn create_donor(
+        req: http.Request,
+        input: CreateDonorRequest,
+    ) -> DonorResponse fails { bank_api.domain.DomainError } {
+        let new_donor = bank_api.domain.NewDonor {
+            name: input.name.clone(),
+            blood_type: input.blood_type.clone(),
+            phone: input.phone.clone(),
+        }
+        let actor: str = AuthService.actor(req)
+        let created = bank_api.services.BankService.create_donor(new_donor, actor)?
+        donor_response(created)
+    }
+
+    fn inventory() -> Vec<InventoryResponse> fails { bank_api.domain.DomainError } {
+        let items = bank_api.services.BankService.inventory()?
+        let out: Vec<InventoryResponse> = []
+        for item in items { out.push(inventory_response(item)) }
+        out
+    }
+
+    fn record_donation(
+        req: http.Request,
+        input: CreateDonationRequest,
+    ) -> DonationResponse fails { bank_api.domain.DomainError } {
+        let new_donation = bank_api.domain.NewDonation {
+            donor_id: input.donor_id,
+            units: input.units,
+        }
+        let actor: str = AuthService.actor(req)
+        let created = bank_api.services.BankService.record_donation(new_donation, actor)?
+        donation_response(created)
+    }
+
+    fn list_requests(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> BloodRequestListResponse fails { bank_api.domain.DomainError } {
+        let page = bank_api.services.BankService.list_requests(limit, offset)?
+        let items: Vec<BloodRequestResponse> = []
+        for request in page.items { items.push(request_response(request)) }
+        BloodRequestListResponse {
+            items,
+            total: page.total,
+            limit: page.limit,
+            offset: page.offset,
+        }
+    }
+
+    fn create_request(
+        req: http.Request,
+        input: CreateBloodRequestRequest,
+    ) -> BloodRequestResponse fails { bank_api.domain.DomainError } {
+        let new_request = bank_api.domain.NewBloodRequest {
+            patient_name: input.patient_name.clone(),
+            blood_type: input.blood_type.clone(),
+            units: input.units,
+        }
+        let actor: str = AuthService.actor(req)
+        let created = bank_api.services.BankService.create_request(new_request, actor)?
+        request_response(created)
+    }
+
+    fn list_audit_logs(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> AuditLogListResponse fails { bank_api.domain.DomainError } {
+        let page = bank_api.services.BankService.list_audit_logs(limit, offset)?
+        let items: Vec<AuditLogResponse> = []
+        for entry in page.items { items.push(audit_response(entry)) }
+        AuditLogListResponse {
+            items,
+            total: page.total,
+            limit: page.limit,
+            offset: page.offset,
+        }
+    }
+}

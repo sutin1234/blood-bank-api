@@ -1,0 +1,16 @@
+.blood/
+bank.db
+bank.db-wal
+bank.db-shm
+bank.db-journal
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bank_api
+/dist/
+.env
+worker/.wrangler/

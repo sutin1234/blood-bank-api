@@ -1,0 +1,58 @@
+namespace bank_api.domain
+
+@derive(std.Json, Eq, Show)
+pub struct Donor {
+    pub id: i64,
+    pub name: str,
+    pub blood_type: str,
+    pub phone: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NewDonor {
+    pub name: str,
+    pub blood_type: str,
+    pub phone: str = "",
+}
+
+/// Trim user supplied text and normalize the blood type before validation/persistence.
+pub fn normalize_new_donor(input: NewDonor) -> NewDonor {
+    NewDonor {
+        name: std.text.trim(input.name),
+        blood_type: std.text.trim(input.blood_type),
+        phone: std.text.trim(input.phone),
+    }
+}
+
+pub fn validate_new_donor(input: NewDonor) -> () fails { DomainError } {
+    let name: str = std.text.trim(input.name)
+    if name.len() == 0u64 {
+        fail DomainError.Validation { message: "name is required" }
+    }
+    if name.len() > 200u64 {
+        fail DomainError.Validation { message: "name must be at most 200 characters" }
+    }
+    if !is_blood_type(std.text.trim(input.blood_type)) {
+        fail DomainError.Validation {
+            message: "invalid blood_type; expected one of A+, A-, B+, B-, AB+, AB-, O+, O-",
+        }
+    }
+    let phone: str = std.text.trim(input.phone)
+    if phone.len() > 32u64 {
+        fail DomainError.Validation { message: "phone must be at most 32 characters" }
+    }
+    for i in 0..phone.len() {
+        let b: u8 = phone.byte(i)
+        let ok: bool = (b >= '0' && b <= '9')
+            || b == '+'
+            || b == '-'
+            || b == ' '
+            || b == '('
+            || b == ')'
+        if !ok {
+            fail DomainError.Validation {
+                message: "phone may contain only digits, spaces, +, -, ( and )",
+            }
+        }
+    }
+}

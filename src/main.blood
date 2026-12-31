@@ -1,0 +1,62 @@
+namespace bank_api
+
+// Composition root: the only place that wires concrete adapters, middleware and transport.
+pub fn main() fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+    provide { std.sys.Host } {
+        let config = bank_api.config.from_env()
+        let docs_spec: str = bank_api.api.BankApi.Http.contract().openapi()
+        let db_options: sql.sqlite.OpenOptions = sql.sqlite.OpenOptions {
+            readers: config.sqlite_readers,
+            busy_ms: config.sqlite_busy_ms,
+        }
+        provide {
+            sql.sqlite.Open(config.db_path.clone(), db_options),
+            bank_api.repositories.SqliteDonorRepository,
+            bank_api.repositories.SqliteDonationRepository,
+            bank_api.repositories.SqliteBloodRequestRepository,
+            bank_api.repositories.SqliteAuditRepository,
+            bank_api.repositories.SqliteWriteStore,
+            bank_api.repositories.SqliteHealthProbe,
+            bank_api.services.BankServiceLive,
+            bank_api.observability.JsonLogger,
+            bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: config.api_keys.clone() }),
+            bank_api.api.BankApiLive,
+            bank_api.api.BankApi.Http.App,
+            swagger_ui.DocsWithConfig(
+                docs_spec,
+                swagger_ui.Config {
+                    title: "Blood Bank API",
+                    doc_expansion: "list",
+                },
+            ),
+            bank_api.api.JsonErrorWrap,
+            bank_api.api.AuthWrap,
+            bank_api.api.RateLimitWrap(bank_api.api.RateLimitConfig {
+                max_requests: config.rate_limit_max,
+                window_ms: config.rate_limit_window_ms,
+            }),
+            bank_api.api.RequestLogWrap,
+        } {
+            let _ = sql.migrate(bank_api.repositories.migrations())?
+            let started_ms: i64 = std.sys.Clock.wall().ns / 1_000_000i64
+            bank_api.observability.Logger.log(bank_api.observability.lifecycle_record(
+                started_ms,
+                "info",
+                "server_start",
+                "Blood Bank API listening on ${config.host}:${config.port} (db=${config.db_path}, readers=${config.sqlite_readers})",
+            ))
+            let listener = http.listen_on(bank_api.config.bind_addr(config.host), config.port)?
+            defer { std.sys.Net.close(move listener) ?? () }
+            let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+            defer { std.sys.Signals.close(move signals) ?? () }
+            http.serve_on_signals(listener, signals, http.ServeOptions {}, { _ms: u64 => .Continue })?
+            let stopped_ms: i64 = std.sys.Clock.wall().ns / 1_000_000i64
+            bank_api.observability.Logger.log(bank_api.observability.lifecycle_record(
+                stopped_ms,
+                "info",
+                "server_stop",
+                "Blood Bank API drained and stopped cleanly",
+            ))
+        }
+    }
+}

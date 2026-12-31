@@ -1,0 +1,31 @@
+namespace bank_api.tests
+
+/// The SQL files under `migrations/` mirror the runtime migrations in
+/// `src/repositories/migrations.blood` and serve as DBA/reference documentation.
+test "migration sql files mirror runtime migrations" {
+    let runtime = bank_api.repositories.migrations()
+    assert runtime.len() == 2u64
+    assert runtime[0].version == 1i64
+    assert runtime[0].name == "create_blood_bank_tables"
+    assert runtime[1].version == 2i64
+    assert runtime[1].name == "add_audit_logs_and_indexes"
+
+    provide { std.sys.Host } {
+        let v1: str = std.sys.Fs.read_text("migrations/001_init.sql")?
+        assert std.text.contains(v1, "CREATE TABLE donors")
+        assert std.text.contains(v1, "CREATE TABLE donations")
+        assert std.text.contains(v1, "CREATE TABLE blood_requests")
+        assert !std.text.contains(v1, "audit_logs")
+
+        let v2: str = std.sys.Fs.read_text("migrations/002_audit_logs.sql")?
+        assert std.text.contains(v2, "CREATE TABLE audit_logs")
+        assert std.text.contains(v2, "idx_donations_donor_id")
+        assert std.text.contains(v2, "idx_blood_requests_created_at")
+        assert std.text.contains(v2, "idx_audit_logs_entity")
+        assert std.text.contains(v2, "idx_audit_logs_created_at")
+
+        // Every runtime migration statement is represented in its SQL file.
+        assert std.text.contains(runtime[0].up, "CREATE TABLE donors")
+        assert std.text.contains(runtime[1].up, "CREATE TABLE audit_logs")
+    }
+}

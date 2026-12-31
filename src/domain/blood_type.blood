@@ -1,0 +1,13 @@
+namespace bank_api.domain
+
+/// All supported ABO/Rh blood types, in display order.
+pub fn blood_types() -> Vec<str> {
+    ["A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"]
+}
+
+pub fn is_blood_type(value: str) -> bool {
+    for t in blood_types() {
+        if t == value { return true }
+    }
+    false
+}

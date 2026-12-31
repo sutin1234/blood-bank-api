@@ -1,0 +1,9 @@
+name = "bank-api"
+main = "src/index.js"
+compatibility_date = "2026-12-30"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bank-api-db"
+database_id = "fe7bd583-efcd-4395-a638-17b24c91d802"

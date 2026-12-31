@@ -1,0 +1,160 @@
+namespace swagger_ui
+
+@derive(http.Api)
+service TestApi {
+    @http.get(path: "/ping")
+    fn ping() -> str
+}
+
+priv layer TestApiLive: TestApi {
+    fn ping() -> str { "pong" }
+}
+
+test "html renders configured title, spec url and assets" {
+    let cfg = Config { title: "Bank <API> & Docs", assets_base: "https://cdn.example/swagger-ui/" }
+    let page = html("/docs/openapi.json", cfg)
+    assert page.contains("<title>Bank &lt;API&gt; &amp; Docs</title>")
+    assert page.contains("https://cdn.example/swagger-ui/swagger-ui.css")
+    assert page.contains("https://cdn.example/swagger-ui/swagger-ui-bundle.js")
+    assert page.contains("url: \"/docs/openapi.json\"")
+    assert page.contains("SwaggerUIBundle")
+}
+
+test "paths normalize trailing slashes and derive the spec path" {
+    let defaults = Config {}
+    assert docs_path(defaults) == "/docs"
+    assert spec_path(defaults) == "/docs/openapi.json"
+
+    let custom = Config { path: "/api/docs/", spec_path: "/api/openapi.json" }
+    assert docs_path(custom) == "/api/docs"
+    assert spec_path(custom) == "/api/openapi.json"
+
+    let root = Config { path: "/" }
+    assert docs_path(root) == "/"
+    assert spec_path(root) == "/openapi.json"
+
+    let bare = Config { path: "docs" }
+    assert docs_path(bare) == "/docs"
+    assert spec_path(bare) == "/docs/openapi.json"
+
+    let empty = Config { path: "", spec_path: "spec/openapi.json" }
+    assert docs_path(empty) == "/"
+    assert spec_path(empty) == "/spec/openapi.json"
+
+    let multi = Config { path: "/api/docs///" }
+    assert docs_path(multi) == "/api/docs"
+    assert spec_path(multi) == "/api/docs/openapi.json"
+
+    let custom_spec = Config { spec_path: "/api/spec/" }
+    assert spec_path(custom_spec) == "/api/spec"
+}
+
+test "html escapes reserved characters and disables options" {
+    let cfg = Config {
+        title: "a<b&c\"d'e>",
+        assets_base: "https://cdn.example/swagger-ui///",
+        doc_expansion: "none",
+        persist_authorization: false,
+        deep_linking: false,
+    }
+    let page = html("/spec.json", cfg)
+    assert page.contains("<title>a&lt;b&amp;c&quot;d&#39;e&gt;</title>")
+    assert page.contains("https://cdn.example/swagger-ui/swagger-ui.css")
+    assert page.contains("https://cdn.example/swagger-ui/swagger-ui-bundle.js")
+    assert !page.contains("swagger-ui///")
+    assert page.contains("deepLinking: false")
+    assert page.contains("persistAuthorization: false")
+    assert page.contains("docExpansion: \"none\"")
+    assert page.contains("url: \"/spec.json\"")
+
+    let all_escaped = html("/s.json", Config { title: "<>" })
+    assert all_escaped.contains("<title>&lt;&gt;</title>")
+
+    let plain = html("/s.json", Config { title: "Plain" })
+    assert plain.contains("<title>Plain</title>")
+}
+
+test "respond answers docs and spec paths only" {
+    let cfg = Config {}
+    assert respond("/docs", cfg, "{}") is .Some(_)
+    assert respond("/docs/", cfg, "{}") is .Some(_)
+    assert respond("/docs/openapi.json", cfg, "{}") is .Some(_)
+    assert respond("/other", cfg, "{}") is .None
+
+    match respond("/docs/openapi.json", cfg, "{\"ok\":true}") {
+        .Some(res) => {
+            assert res.status == 200u16
+            assert res.content_type == "application/json; charset=utf-8"
+            assert res.headers.contains("no-store")
+        },
+        .None => assert false,
+    }
+
+    match respond("/docs", cfg, "{}") {
+        .Some(res) => {
+            assert res.status == 200u16
+            assert res.content_type == "text/html; charset=utf-8"
+        },
+        .None => assert false,
+    }
+
+    let custom = Config { path: "docs", spec_path: "/openapi.json" }
+    assert respond("/docs", custom, "{}") is .Some(_)
+    assert respond("/docs/", custom, "{}") is .Some(_)
+    assert respond("/openapi.json", custom, "{}") is .Some(_)
+    assert respond("/docs/openapi.json", custom, "{}") is .None
+}
+
+test "docs layer supports root path and HEAD requests" {
+    let spec = TestApi.Http.contract().openapi()
+    let cfg = Config { path: "/" }
+    provide { TestApiLive, TestApi.Http.App, DocsWithConfig(spec, cfg) } {
+        assert http.call(.Get, "/").status == 200u16
+        assert http.call(.Head, "/").status == 200u16
+        assert http.call(.Get, "/openapi.json").status == 200u16
+        assert http.call(.Head, "/openapi.json").status == 200u16
+        assert http.call(.Get, "/missing").status == 404u16
+        assert http.call(.Post, "/").status == 405u16
+        assert http.call(.Post, "/openapi.json").status == 405u16
+    }
+}
+
+test "docs layer serves UI and OpenAPI beside derived API routes" {
+    let spec = TestApi.Http.contract().openapi()
+    provide { TestApiLive, TestApi.Http.App, Docs(spec) } {
+        let page = http.call(.Get, "/docs")
+        assert page.status == 200u16
+        assert page.content_type == "text/html; charset=utf-8"
+
+        let spec_res = http.call(.Get, "/docs/openapi.json")
+        assert spec_res.status == 200u16
+        assert spec_res.content_type == "application/json; charset=utf-8"
+        match spec_res.body {
+            .Text(body) => {
+                assert body.contains("\"openapi\":\"3.1.0\"")
+                assert body.contains("\"/ping\"")
+            },
+            _ => assert false,
+        }
+
+        let ping = http.call(.Get, "/ping")
+        assert ping.status == 200u16
+        match ping.body {
+            .Text(body) => assert body == "pong",
+            _ => assert false,
+        }
+    }
+}
+
+test "docs layer honors custom paths, method restrictions and unknown routes" {
+    let cfg = Config { path: "/api/docs/", spec_path: "/api/openapi.json", title: "Bank API" }
+    provide { TestApiLive, TestApi.Http.App, DocsWithConfig(TestApi.Http.contract().openapi(), cfg) } {
+        assert http.call(.Get, "/api/docs").status == 200u16
+        assert http.call(.Get, "/api/docs/").status == 200u16
+        assert http.call(.Get, "/api/openapi.json").status == 200u16
+        assert http.call(.Get, "/docs").status == 404u16
+        assert http.call(.Get, "/missing").status == 404u16
+        assert http.call(.Post, "/api/docs").status == 405u16
+        assert http.call(.Post, "/api/openapi.json").status == 405u16
+    }
+}

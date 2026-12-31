@@ -1,0 +1,8 @@
+.blood
+.git
+.gitignore
+.env
+bank.db
+bank.db-*
+bank_api
+*.exe

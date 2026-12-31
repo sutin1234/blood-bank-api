@@ -1,0 +1,21 @@
+namespace bank_api.domain
+
+@derive(std.Json, Eq, Show)
+pub struct Donation {
+    pub id: i64,
+    pub donor_id: i64,
+    pub units: i64,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NewDonation {
+    pub donor_id: i64,
+    pub units: i64,
+}
+
+pub fn validate_new_donation(input: NewDonation) -> () fails { DomainError } {
+    if input.units <= 0i64 {
+        fail DomainError.Validation { message: "units must be greater than 0" }
+    }
+}

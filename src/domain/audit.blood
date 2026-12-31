@@ -1,0 +1,23 @@
+namespace bank_api.domain
+
+/// Persisted audit trail entry: who did what, to which entity, when.
+@derive(std.Json, Eq, Show)
+pub struct AuditLog {
+    pub id: i64,
+    pub actor: str,
+    pub action: str,
+    pub entity: str,
+    pub entity_id: i64,
+    pub details: str,
+    pub created_at: str,
+}
+
+/// Audit data known before the target entity is written. The entity id is filled in by the
+/// transactional writer once the entity row has been inserted.
+@derive(Eq, Show)
+pub struct AuditDraft {
+    pub actor: str,
+    pub action: str,
+    pub entity: str,
+    pub details: str,
+}

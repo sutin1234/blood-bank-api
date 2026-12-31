@@ -1,0 +1,148 @@
+namespace bank_api.tests
+
+test "blood type catalogue recognizes all supported types only" {
+    let types = bank_api.domain.blood_types()
+    assert types.len() == 8u64
+    assert types.contains("A+")
+    assert types.contains("A-")
+    assert types.contains("B+")
+    assert types.contains("B-")
+    assert types.contains("AB+")
+    assert types.contains("AB-")
+    assert types.contains("O+")
+    assert types.contains("O-")
+    for t in types {
+        assert bank_api.domain.is_blood_type(t)
+    }
+    assert !bank_api.domain.is_blood_type("Z+")
+    assert !bank_api.domain.is_blood_type("o+")
+    assert !bank_api.domain.is_blood_type("")
+}
+
+test "donor validation enforces name and blood type" {
+    let ok = bank_api.domain.NewDonor { name: "Somchai", blood_type: "O+" }
+    assert ok.phone == ""
+    bank_api.domain.validate_new_donor(ok)?
+
+    try {
+        bank_api.domain.validate_new_donor(bank_api.domain.NewDonor { name: "", blood_type: "O+" })?
+        assert false
+    } catch {
+        bank_api.domain.DomainError.Validation { message } => assert message == "name is required",
+        _ => assert false,
+    }
+
+    try {
+        bank_api.domain.validate_new_donor(bank_api.domain.NewDonor { name: "Bad", blood_type: "Z+" })?
+        assert false
+    } catch {
+        bank_api.domain.DomainError.Validation { message } => {
+            assert message.contains("invalid blood_type")
+        },
+        _ => assert false,
+    }
+}
+
+test "donation validation requires positive units" {
+    bank_api.domain.validate_new_donation(bank_api.domain.NewDonation { donor_id: 1i64, units: 1i64 })?
+
+    try {
+        bank_api.domain.validate_new_donation(bank_api.domain.NewDonation { donor_id: 1i64, units: 0i64 })?
+        assert false
+    } catch {
+        bank_api.domain.DomainError.Validation { message } => assert message == "units must be greater than 0",
+        _ => assert false,
+    }
+
+    try {
+        bank_api.domain.validate_new_donation(bank_api.domain.NewDonation { donor_id: 1i64, units: -2i64 })?
+        assert false
+    } catch {
+        bank_api.domain.DomainError.Validation { message } => assert message == "units must be greater than 0",
+        _ => assert false,
+    }
+}
+
+test "blood request validation checks patient, blood type and units" {
+    bank_api.domain.validate_new_blood_request(bank_api.domain.NewBloodRequest {
+        patient_name: "Anan",
+        blood_type: "B+",
+        units: 2i64,
+    })?
+
+    try {
+        bank_api.domain.validate_new_blood_request(bank_api.domain.NewBloodRequest {
+            patient_name: "",
+            blood_type: "B+",
+            units: 2i64,
+        })?
+        assert false
+    } catch {
+        bank_api.domain.DomainError.Validation { message } => assert message == "patient_name is required",
+        _ => assert false,
+    }
+
+    try {
+        bank_api.domain.validate_new_blood_request(bank_api.domain.NewBloodRequest {
+            patient_name: "Anan",
+            blood_type: "NOPE",
+            units: 2i64,
+        })?
+        assert false
+    } catch {
+        bank_api.domain.DomainError.Validation { message } => {
+            assert message.contains("invalid blood_type")
+        },
+        _ => assert false,
+    }
+
+    try {
+        bank_api.domain.validate_new_blood_request(bank_api.domain.NewBloodRequest {
+            patient_name: "Anan",
+            blood_type: "B+",
+            units: 0i64,
+        })?
+        assert false
+    } catch {
+        bank_api.domain.DomainError.Validation { message } => assert message == "units must be greater than 0",
+        _ => assert false,
+    }
+}
+
+test "inventory expansion includes every blood type in order" {
+    let empty_stock: Vec<bank_api.domain.StockLevel> = []
+    let empty = bank_api.domain.inventory_items(empty_stock)
+    assert empty.len() == 8u64
+    let idx: u64 = 0u64
+    for item in empty {
+        assert item.units == 0i64
+        let expected = bank_api.domain.blood_types()[idx]
+        assert item.blood_type == expected
+        idx = idx + 1u64
+    }
+
+    let stock: Vec<bank_api.domain.StockLevel> = [
+        bank_api.domain.StockLevel { blood_type: "O-", units: 2i64 },
+        bank_api.domain.StockLevel { blood_type: "A+", units: 5i64 },
+        bank_api.domain.StockLevel { blood_type: "ZZ", units: 9i64 },
+    ]
+    let items = bank_api.domain.inventory_items(stock)
+    assert items.len() == 8u64
+    let a_plus: i64 = -1i64
+    let o_minus: i64 = -1i64
+    let unknown: i64 = -1i64
+    for item in items {
+        if item.blood_type == "A+" { a_plus = item.units }
+        if item.blood_type == "O-" { o_minus = item.units }
+        if item.blood_type == "ZZ" { unknown = item.units }
+    }
+    assert a_plus == 5i64
+    assert o_minus == 2i64
+    assert unknown == -1i64
+}
+
+test "domain error status mapping covers all variants" {
+    assert http.status_of(bank_api.domain.DomainError.NotFound { resource: "donor" }) == 404u16
+    assert http.status_of(bank_api.domain.DomainError.Validation { message: "bad" }) == 400u16
+    assert http.status_of(bank_api.domain.DomainError.Storage { message: "db" }) == 500u16
+}

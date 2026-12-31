@@ -1,0 +1,145 @@
+namespace bank_api.services
+
+/// Application use cases exposed to transport adapters.
+pub service BankService {
+    fn health() -> () fails { bank_api.domain.DomainError }
+    fn list_donors(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> bank_api.domain.DonorPage fails { bank_api.domain.DomainError }
+    fn create_donor(
+        input: bank_api.domain.NewDonor,
+        actor: str,
+    ) -> bank_api.domain.Donor fails { bank_api.domain.DomainError }
+    fn inventory() -> Vec<bank_api.domain.InventoryItem> fails { bank_api.domain.DomainError }
+    fn record_donation(
+        input: bank_api.domain.NewDonation,
+        actor: str,
+    ) -> bank_api.domain.Donation fails { bank_api.domain.DomainError }
+    fn list_requests(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> bank_api.domain.BloodRequestPage fails { bank_api.domain.DomainError }
+    fn create_request(
+        input: bank_api.domain.NewBloodRequest,
+        actor: str,
+    ) -> bank_api.domain.BloodRequest fails { bank_api.domain.DomainError }
+    fn list_audit_logs(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> bank_api.domain.AuditLogPage fails { bank_api.domain.DomainError }
+}
+
+priv fn effective_actor(actor: str) -> str {
+    if actor.len() == 0u64 { "anonymous" } else { actor.clone() }
+}
+
+/// Default application layer: validates via domain rules and delegates persistence to ports.
+pub layer BankServiceLive: BankService needs {
+    DonorRepository,
+    DonationRepository,
+    BloodRequestRepository,
+    AuditRepository,
+    WriteStore,
+    HealthProbe,
+} {
+    fn health() -> () fails { bank_api.domain.DomainError } {
+        HealthProbe.ping()?
+    }
+
+    fn list_donors(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> bank_api.domain.DonorPage fails { bank_api.domain.DomainError } {
+        let page = bank_api.domain.resolve_page(limit, offset)?
+        let items = DonorRepository.list(page.limit, page.offset)?
+        let total = DonorRepository.count()?
+        bank_api.domain.DonorPage {
+            items,
+            total,
+            limit: page.limit,
+            offset: page.offset,
+        }
+    }
+
+    fn create_donor(
+        input: bank_api.domain.NewDonor,
+        actor: str,
+    ) -> bank_api.domain.Donor fails { bank_api.domain.DomainError } {
+        let normalized = bank_api.domain.normalize_new_donor(input)
+        bank_api.domain.validate_new_donor(normalized)?
+        let audit: bank_api.domain.AuditDraft = bank_api.domain.AuditDraft {
+            actor: effective_actor(actor),
+            action: "donor.created",
+            entity: "donor",
+            details: "blood_type=${normalized.blood_type}",
+        }
+        WriteStore.create_donor(normalized, audit)?
+    }
+
+    fn inventory() -> Vec<bank_api.domain.InventoryItem> fails { bank_api.domain.DomainError } {
+        let stock = DonationRepository.stock_levels()?
+        bank_api.domain.inventory_items(stock)
+    }
+
+    fn record_donation(
+        input: bank_api.domain.NewDonation,
+        actor: str,
+    ) -> bank_api.domain.Donation fails { bank_api.domain.DomainError } {
+        bank_api.domain.validate_new_donation(input)?
+        let donor = DonorRepository.find(input.donor_id)?
+        let _type: str = donor.blood_type.clone()
+        let audit: bank_api.domain.AuditDraft = bank_api.domain.AuditDraft {
+            actor: effective_actor(actor),
+            action: "donation.recorded",
+            entity: "donation",
+            details: "donor_id=${input.donor_id};units=${input.units};blood_type=${_type}",
+        }
+        WriteStore.record_donation(input, audit)?
+    }
+
+    fn list_requests(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> bank_api.domain.BloodRequestPage fails { bank_api.domain.DomainError } {
+        let page = bank_api.domain.resolve_page(limit, offset)?
+        let items = BloodRequestRepository.list(page.limit, page.offset)?
+        let total = BloodRequestRepository.count()?
+        bank_api.domain.BloodRequestPage {
+            items,
+            total,
+            limit: page.limit,
+            offset: page.offset,
+        }
+    }
+
+    fn create_request(
+        input: bank_api.domain.NewBloodRequest,
+        actor: str,
+    ) -> bank_api.domain.BloodRequest fails { bank_api.domain.DomainError } {
+        let normalized = bank_api.domain.normalize_new_blood_request(input)
+        bank_api.domain.validate_new_blood_request(normalized)?
+        let audit: bank_api.domain.AuditDraft = bank_api.domain.AuditDraft {
+            actor: effective_actor(actor),
+            action: "blood_request.created",
+            entity: "blood_request",
+            details: "blood_type=${normalized.blood_type};units=${normalized.units}",
+        }
+        WriteStore.create_request(normalized, audit)?
+    }
+
+    fn list_audit_logs(
+        limit: Option<i64>,
+        offset: Option<i64>,
+    ) -> bank_api.domain.AuditLogPage fails { bank_api.domain.DomainError } {
+        let page = bank_api.domain.resolve_page(limit, offset)?
+        let items = AuditRepository.list(page.limit, page.offset)?
+        let total = AuditRepository.count()?
+        bank_api.domain.AuditLogPage {
+            items,
+            total,
+            limit: page.limit,
+            offset: page.offset,
+        }
+    }
+}

@@ -1,0 +1,33 @@
+namespace bank_api.tests
+
+test "json logger emits one structured json line per record" {
+    provide {
+        std.sys.Stdio.Capture,
+        bank_api.observability.JsonLogger,
+    } {
+        let record = bank_api.observability.lifecycle_record(
+            123i64,
+            "info",
+            "server_start",
+            "listening \"now\"",
+        )
+        bank_api.observability.Logger.log(record)
+        let output = std.sys.Stdio.Capture.stderr_text()?
+        assert output.ends_with("\n")
+        assert output.contains("\"ts_ms\":123")
+        assert output.contains("\"level\":\"info\"")
+        assert output.contains("\"event\":\"server_start\"")
+        assert output.contains("\"request_id\":\"\"")
+        assert output.contains("\"query\":\"\"")
+        assert output.contains("\"actor\":\"system\"")
+        assert output.contains("\"status\":0")
+        assert output.contains("\"content_type\":\"\"")
+        assert output.contains("\"bytes\":0")
+        assert output.contains("\"user_agent\":\"\"")
+        assert output.contains("\"message\":\"listening \\\"now\\\"\"")
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+
+        std.sys.Stdio.Capture.clear_stderr()
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}

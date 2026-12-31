@@ -1,0 +1,209 @@
+namespace bank_api.tests
+
+priv fn test_keys() -> Vec<bank_api.api.ApiKey> {
+    [
+        bank_api.api.ApiKey {
+            token: "admin-key",
+            actor: "test-admin",
+            role: bank_api.api.Role.Admin,
+        },
+        bank_api.api.ApiKey {
+            token: "readonly-key",
+            actor: "test-readonly",
+            role: bank_api.api.Role.ReadOnly,
+        },
+    ]
+}
+
+priv layer FailingBankService: bank_api.services.BankService {
+    fn health() -> () fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "health failed" }
+    }
+
+    fn list_donors(
+        _limit: Option<i64>,
+        _offset: Option<i64>,
+    ) -> bank_api.domain.DonorPage fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "donor list failed" }
+    }
+
+    fn create_donor(
+        _input: bank_api.domain.NewDonor,
+        _actor: str,
+    ) -> bank_api.domain.Donor fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "donor create failed" }
+    }
+
+    fn inventory() -> Vec<bank_api.domain.InventoryItem> fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "inventory failed" }
+    }
+
+    fn record_donation(
+        _input: bank_api.domain.NewDonation,
+        _actor: str,
+    ) -> bank_api.domain.Donation fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "donation failed" }
+    }
+
+    fn list_requests(
+        _limit: Option<i64>,
+        _offset: Option<i64>,
+    ) -> bank_api.domain.BloodRequestPage fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "request list failed" }
+    }
+
+    fn create_request(
+        _input: bank_api.domain.NewBloodRequest,
+        _actor: str,
+    ) -> bank_api.domain.BloodRequest fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "request create failed" }
+    }
+
+    fn list_audit_logs(
+        _limit: Option<i64>,
+        _offset: Option<i64>,
+    ) -> bank_api.domain.AuditLogPage fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "audit list failed" }
+    }
+}
+
+test "http layer maps service storage failures to 500" {
+    provide {
+        FailingBankService,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let auth = "Authorization: Bearer admin-key"
+        let health = http.call(.Get, "/health", auth)
+        assert health.status == 200u16
+        assert response_text(health).contains("\"status\":\"degraded\"")
+
+        let list_donors = http.call(.Get, "/api/donors", auth)
+        assert list_donors.status == 500u16
+        assert list_donors.content_type == "application/json"
+        assert response_text(list_donors).contains("\"code\":\"internal_server_error\"")
+
+        let create_donor = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"name":"Somchai","blood_type":"O+"}"#,
+        )
+        assert create_donor.status == 500u16
+
+        let inventory = http.call(.Get, "/api/blood/inventory", auth)
+        assert inventory.status == 500u16
+
+        let record_donation = http.call(
+            .Post,
+            "/api/blood/donations",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"donor_id":1,"units":1}"#,
+        )
+        assert record_donation.status == 500u16
+
+        let list_requests = http.call(.Get, "/api/blood/requests", auth)
+        assert list_requests.status == 500u16
+
+        let create_request = http.call(
+            .Post,
+            "/api/blood/requests",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"patient_name":"Anan","blood_type":"B+","units":1}"#,
+        )
+        assert create_request.status == 500u16
+
+        let audit_logs = http.call(.Get, "/api/audit-logs", auth)
+        assert audit_logs.status == 500u16
+    }
+}
+
+test "http layer returns 422 for malformed json bodies" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let bad_body = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"name":"Broken""#,
+        )
+        assert bad_body.status == 422u16
+    }
+}
+
+test "donor phone defaults to empty when omitted" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let created = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"name":"No Phone","blood_type":"AB-"}"#,
+        )
+        assert created.status == 201u16
+        let body = response_text(created)
+        assert body.contains("\"phone\":\"\"")
+        assert body.contains("\"blood_type\":\"AB-\"")
+    }
+}
+
+test "inventory endpoint returns all blood types with zero defaults" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let inventory = http.call(.Get, "/api/blood/inventory", "Authorization: Bearer admin-key")
+        assert inventory.status == 200u16
+        let body = response_text(inventory)
+        for blood_type in bank_api.domain.blood_types() {
+            assert body.contains("\"blood_type\":\"${blood_type}\"")
+        }
+        assert body.contains("\"units\":0")
+    }
+}

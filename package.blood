@@ -1,0 +1,19 @@
+Package {
+    name: "bank_api"
+    version: "0.1.0"
+    src: "src"
+    entry: "bank_api.main"
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep {
+            name: "swagger_ui"
+            source: .Path { path: "libs/swagger_ui" }
+            caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+        }
+    ]
+    test_deps: [
+        Dep { name: "verify", source: .Blood }
+    ]
+}

@@ -1,0 +1,246 @@
+/// Swagger UI embedded directly into any Blood `http.App`.
+///
+/// [[Docs]] is a wrapping `http.App` layer. It forwards every route of the inner application and
+/// adds a Swagger UI page plus the OpenAPI JSON document that page loads. No separate service or
+/// container is needed.
+namespace swagger_ui
+
+/// Default `swagger-ui-dist` version used by [[Config.assets_base]].
+pub const SWAGGER_UI_VERSION: str = "5.36.0"
+
+/// Endpoint and Swagger UI settings for [[Docs]].
+pub struct Config {
+    /// URL path serving the Swagger UI HTML page. A trailing slash is ignored.
+    pub path: str = "/docs"
+    /// URL path serving the OpenAPI JSON document. Empty means `path` + `"/openapi.json"`.
+    pub spec_path: str = ""
+    /// HTML `<title>` of the Swagger UI page.
+    pub title: str = "API Docs"
+    /// Base URL of the `swagger-ui-dist` assets (trailing slash is optional).
+    pub assets_base: str = "https://unpkg.com/swagger-ui-dist@5.36.0"
+    /// Initial operation expansion: `"list"`, `"full"` or `"none"`.
+    pub doc_expansion: str = "list"
+    /// Keep the `Authorize` dialog state across page reloads.
+    pub persist_authorization: bool = true
+    /// Update the browser URL when an operation is selected.
+    pub deep_linking: bool = true
+}
+
+/// Normalized docs page path (leading slash, no trailing slash except root).
+pub fn docs_path(config: Config) -> str {
+    normalize_path(config.path)
+}
+
+/// Normalized OpenAPI JSON path (explicit `spec_path`, or derived from `path`).
+pub fn spec_path(config: Config) -> str {
+    if config.spec_path.len() > 0u64 {
+        return normalize_path(config.spec_path)
+    }
+    let base: str = docs_path(config)
+    if base.eq("/") {
+        return "/openapi.json"
+    }
+    let out: str = std.text.with_capacity(base.len() + 13u64)
+    out.push(base)
+    out.push("/openapi.json")
+    out
+}
+
+/// Renders the Swagger UI HTML shell that loads `spec_url` from the configured asset CDN/base.
+pub fn html(spec_url: str, config: Config) -> str {
+    let title: str = html_escape(config.title)
+    let assets: str = html_escape(without_trailing_slashes(config.assets_base))
+    let spec: str = std.json.encode(spec_url)
+    let expansion: str = std.json.encode(config.doc_expansion)
+    let deep: str = if config.deep_linking { "true" } else { "false" }
+    let persist: str = if config.persist_authorization { "true" } else { "false" }
+    let out: str = std.text.with_capacity(4096u64)
+    out.push(r##"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>"##)
+    out.push(title)
+    out.push(r##"</title>
+<link rel="stylesheet" href=""##)
+    out.push(assets)
+    out.push(r##"/swagger-ui.css">
+</head>
+<body>
+<div id="swagger-ui"></div>
+<script src=""##)
+    out.push(assets)
+    out.push(r##"/swagger-ui-bundle.js" crossorigin></script>
+<script>
+window.onload = function () {
+  window.ui = SwaggerUIBundle({
+    url: "##)
+    out.push(spec)
+    out.push(r##",
+    dom_id: "#swagger-ui",
+    deepLinking: "##)
+    out.push(deep)
+    out.push(r##",
+    persistAuthorization: "##)
+    out.push(persist)
+    out.push(r##",
+    docExpansion: "##)
+    out.push(expansion)
+    out.push(r##",
+    presets: [SwaggerUIBundle.presets.apis],
+    layout: "BaseLayout"
+  });
+};
+</script>
+</body>
+</html>
+"##)
+    out
+}
+
+/// Answers a docs HTML or OpenAPI JSON request, or returns `None` when `path` is not a docs
+/// endpoint. Intended for custom `http.App` handlers that prefer not to use [[Docs]].
+pub fn respond(path: str, config: Config, spec_json: str) -> Option<http.Response> {
+    if matches_docs_path(path, docs_path(config)) {
+        let page: str = html(spec_path(config), config)
+        let res: http.Response = http.Response.text(200u16, move page)
+            .with_content_type("text/html; charset=utf-8")
+            .with_header("Cache-Control", "no-store")
+        return .Some(res)
+    }
+    if path.eq(spec_path(config)) {
+        let res: http.Response = http.Response.text(200u16, spec_json.clone())
+            .with_content_type("application/json; charset=utf-8")
+            .with_header("Cache-Control", "no-store")
+        return .Some(res)
+    }
+    .None
+}
+
+/// Wrapping `http.App` layer that adds Swagger UI endpoints on top of the provided inner app with
+/// the default [[Config]].
+///
+/// `spec_json` is served as-is at `/docs/openapi.json` (for example
+/// `Notes.Http.contract().openapi()`). The inner app keeps all of its own routes; only the docs
+/// page and spec paths are taken over by this layer.
+///
+/// ```blood
+/// provide { Notes.Memory, Notes.Http.App, swagger_ui.Docs(Notes.Http.contract().openapi()) } {
+///     http.serve(8080)?
+/// }
+/// ```
+pub layer Docs(spec_json: str): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path: str = http.path(req.rx.view_of(), req.head)
+        if intercept_docs(path, req.method(), Config {}, spec_json) is .Some(answer) {
+            return answer
+        }
+        http.App.handle(mut req)
+    }
+}
+
+/// Wrapping `http.App` layer that adds Swagger UI endpoints using an explicit [[Config]].
+///
+/// Custom paths, title, CDN base and Swagger UI options are all controlled by `config`. See
+/// [[Docs]] for the default configuration shorthand.
+pub layer DocsWithConfig(spec_json: str, config: Config): http.App needs { http.App } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        let path: str = http.path(req.rx.view_of(), req.head)
+        if intercept_docs(path, req.method(), config, spec_json) is .Some(answer) {
+            return answer
+        }
+        http.App.handle(mut req)
+    }
+}
+
+priv fn intercept_docs(
+    path: str,
+    method: http.Method,
+    config: Config,
+    spec_json: str,
+) -> Option<http.Response> {
+    let is_docs: bool = matches_docs_path(path, docs_path(config))
+    let is_spec: bool = path.eq(spec_path(config))
+    if !is_docs && !is_spec {
+        return .None
+    }
+    if method == http.Method.Get || method == http.Method.Head {
+        match respond(path, config, spec_json) {
+            .Some(answer) => return .Some(answer),
+            .None => (),
+        }
+    }
+    .Some(http.Response.wrong_method("GET, HEAD"))
+}
+
+priv fn matches_docs_path(path: str, base: str) -> bool {
+    if path.eq(base) {
+        return true
+    }
+    if base.eq("/") {
+        return false
+    }
+    path.len() == base.len() + 1u64 && path.starts_with(base) && path.byte(base.len()) == '/'
+}
+
+priv fn normalize_path(p: str) -> str {
+    let tmp: str = std.text.with_capacity(p.len() + 1u64)
+    if p.len() == 0u64 || p.byte(0u64) != '/' {
+        tmp.push("/")
+    }
+    tmp.push(p)
+    let n: u64 = tmp.len()
+    while n > 1u64 && tmp.byte(n - 1u64) == '/' {
+        n = n - 1u64
+    }
+    tmp[0u64..n].clone()
+}
+
+priv fn without_trailing_slashes(s: str) -> str {
+    let n: u64 = s.len()
+    while n > 0u64 && s.byte(n - 1u64) == '/' {
+        n = n - 1u64
+    }
+    s[0u64..n].clone()
+}
+
+priv fn html_escape(s: str) -> str {
+    let out: str = std.text.with_capacity(s.len())
+    let start: u64 = 0u64
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        let rep: str = if b == 38u8 {
+            "&amp;"
+        } else if b == 60u8 {
+            "&lt;"
+        } else if b == 62u8 {
+            "&gt;"
+        } else if b == 34u8 {
+            "&quot;"
+        } else if b == 39u8 {
+            "&#39;"
+        } else {
+            ""
+        }
+        if rep.len() > 0u64 {
+            if i > start {
+                out.push(s[start..i])
+            }
+            out.push(rep)
+            start = i + 1u64
+        }
+    }
+    if start < s.len() {
+        out.push(s[start..])
+    }
+    out
+}

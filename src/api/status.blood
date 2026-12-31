@@ -1,0 +1,13 @@
+namespace bank_api.api
+
+/// Transport mapping for domain/application errors.
+/// NotFound → 404, Validation → 400, Storage → 500.
+impl http.Status for bank_api.domain.DomainError {
+    fn status(e: Self) -> u16 {
+        match e {
+            bank_api.domain.DomainError.NotFound { .. } => 404u16,
+            bank_api.domain.DomainError.Validation { .. } => 400u16,
+            bank_api.domain.DomainError.Storage { .. } => 500u16,
+        }
+    }
+}

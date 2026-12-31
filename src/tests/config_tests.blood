@@ -1,0 +1,94 @@
+namespace bank_api.tests
+
+test "config defaults are development friendly and bounded" {
+    let config = bank_api.config.defaults()
+    assert config.host == "127.0.0.1"
+    assert config.port == 8081u16
+    assert config.db_path == "bank.db"
+    assert config.rate_limit_max == 100u64
+    assert config.rate_limit_window_ms == 60_000u64
+    assert config.sqlite_readers == 4u64
+    assert config.sqlite_busy_ms == 5_000u64
+    assert config.api_keys.len() == 2u64
+    assert config.api_keys[0].token == "dev-api-key"
+    assert config.api_keys[0].actor == "dev-admin"
+    assert config.api_keys[0].role == bank_api.api.Role.Admin
+    assert config.api_keys[1].token == "dev-readonly-key"
+    assert config.api_keys[1].actor == "dev-readonly"
+    assert config.api_keys[1].role == bank_api.api.Role.ReadOnly
+}
+
+test "config parses comma-separated api keys with roles" {
+    let keys = bank_api.config.parse_api_keys(
+        " alpha:alice:admin , beta:bob:readonly, gamma:gina, delta:dan:read-only, badrole:eve:superuser, :nobody:admin, ",
+    )
+    assert keys.len() == 4u64
+    assert keys[0].token == "alpha"
+    assert keys[0].actor == "alice"
+    assert keys[0].role == bank_api.api.Role.Admin
+    assert keys[1].token == "beta"
+    assert keys[1].actor == "bob"
+    assert keys[1].role == bank_api.api.Role.ReadOnly
+    assert keys[2].token == "gamma"
+    assert keys[2].actor == "gina"
+    assert keys[2].role == bank_api.api.Role.Admin
+    assert keys[3].token == "delta"
+    assert keys[3].actor == "dan"
+    assert keys[3].role == bank_api.api.Role.ReadOnly
+}
+
+test "config from_env falls back to defaults when unset" {
+    provide { std.sys.Env.Test } {
+        let config = bank_api.config.from_env()
+        assert config.host == "127.0.0.1"
+        assert config.port == 8081u16
+        assert config.db_path == "bank.db"
+        assert config.rate_limit_max == 100u64
+        assert config.rate_limit_window_ms == 60_000u64
+        assert config.sqlite_readers == 4u64
+        assert config.sqlite_busy_ms == 5_000u64
+        assert config.api_keys.len() == 2u64
+    }
+}
+
+test "config from_env reads and validates environment overrides" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BANK_API_HOST", " 0.0.0.0 ")
+        std.sys.Env.Test.set("BANK_API_PORT", "9090")
+        std.sys.Env.Test.set("BANK_DB_PATH", "  /tmp/bank-test.db  ")
+        std.sys.Env.Test.set("BANK_API_KEYS", "k1:alice:admin,k2:bob:readonly")
+        std.sys.Env.Test.set("BANK_RATE_LIMIT_MAX", "25")
+        std.sys.Env.Test.set("BANK_RATE_LIMIT_WINDOW_MS", "1500")
+        std.sys.Env.Test.set("BANK_SQLITE_READERS", "2")
+        std.sys.Env.Test.set("BANK_SQLITE_BUSY_MS", "2500")
+        let config = bank_api.config.from_env()
+        assert config.host == "0.0.0.0"
+        assert bank_api.config.bind_addr(config.host) == http.ANY_ADDR
+        assert bank_api.config.bind_addr("127.0.0.1") == http.LOOPBACK
+        assert config.port == 9090u16
+        assert config.db_path == "/tmp/bank-test.db"
+        assert config.rate_limit_max == 25u64
+        assert config.rate_limit_window_ms == 1500u64
+        assert config.sqlite_readers == 2u64
+        assert config.sqlite_busy_ms == 2500u64
+        assert config.api_keys.len() == 2u64
+        assert config.api_keys[0].token == "k1"
+        assert config.api_keys[1].role == bank_api.api.Role.ReadOnly
+    }
+}
+
+test "config from_env ignores invalid or zero values" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("BANK_API_HOST", "192.0.2.10")
+        std.sys.Env.Test.set("BANK_API_PORT", "not-a-port")
+        std.sys.Env.Test.set("BANK_DB_PATH", "   ")
+        std.sys.Env.Test.set("BANK_RATE_LIMIT_MAX", "0")
+        std.sys.Env.Test.set("BANK_RATE_LIMIT_WINDOW_MS", "0")
+        let config = bank_api.config.from_env()
+        assert config.host == "127.0.0.1"
+        assert config.port == 8081u16
+        assert config.db_path == "bank.db"
+        assert config.rate_limit_max == 1u64
+        assert config.rate_limit_window_ms == 1u64
+    }
+}

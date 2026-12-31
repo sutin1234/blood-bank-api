@@ -1,0 +1,278 @@
+namespace bank_api.repositories
+
+// ── Persistence rows (decoupled from domain models) ─────────────────────────
+
+@derive(sql.Row)
+priv struct DonorRow {
+    id: i64,
+    name: str,
+    blood_type: str,
+    phone: str,
+}
+
+@derive(sql.Row)
+priv struct DonationRow {
+    id: i64,
+    donor_id: i64,
+    units: i64,
+    created_at: str,
+}
+
+@derive(sql.Row)
+priv struct BloodRequestRow {
+    id: i64,
+    patient_name: str,
+    blood_type: str,
+    units: i64,
+    status: str,
+    created_at: str,
+}
+
+@derive(sql.Row)
+priv struct StockRow {
+    blood_type: str,
+    units: i64,
+}
+
+@derive(sql.Row)
+priv struct AuditLogRow {
+    id: i64,
+    actor: str,
+    action: str,
+    entity: str,
+    entity_id: i64,
+    details: str,
+    created_at: str,
+}
+
+priv fn donor_from_row(row: DonorRow) -> bank_api.domain.Donor {
+    bank_api.domain.Donor {
+        id: row.id,
+        name: row.name.clone(),
+        blood_type: row.blood_type.clone(),
+        phone: row.phone.clone(),
+    }
+}
+
+priv fn donation_from_row(row: DonationRow) -> bank_api.domain.Donation {
+    bank_api.domain.Donation {
+        id: row.id,
+        donor_id: row.donor_id,
+        units: row.units,
+        created_at: row.created_at.clone(),
+    }
+}
+
+priv fn request_from_row(row: BloodRequestRow) -> bank_api.domain.BloodRequest {
+    bank_api.domain.BloodRequest {
+        id: row.id,
+        patient_name: row.patient_name.clone(),
+        blood_type: row.blood_type.clone(),
+        units: row.units,
+        status: row.status.clone(),
+        created_at: row.created_at.clone(),
+    }
+}
+
+priv fn audit_from_row(row: AuditLogRow) -> bank_api.domain.AuditLog {
+    bank_api.domain.AuditLog {
+        id: row.id,
+        actor: row.actor.clone(),
+        action: row.action.clone(),
+        entity: row.entity.clone(),
+        entity_id: row.entity_id,
+        details: row.details.clone(),
+        created_at: row.created_at.clone(),
+    }
+}
+
+// ── SQLite adapters ─────────────────────────────────────────────────────────
+
+pub layer SqliteDonorRepository: bank_api.services.DonorRepository needs { sql.Db } {
+    fn list(limit: i64, offset: i64) -> Vec<bank_api.domain.Donor> fails { bank_api.domain.DomainError } {
+        let rows: Vec<DonorRow> = try {
+            sql"SELECT id, name, blood_type, phone FROM donors ORDER BY id LIMIT ${limit} OFFSET ${offset}".query_as<DonorRow>()?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to list donors" },
+        }
+        let out: Vec<bank_api.domain.Donor> = []
+        for row in rows { out.push(donor_from_row(row)) }
+        out
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        try {
+            sql"SELECT COUNT(*) FROM donors".scalar<i64>()?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to count donors" },
+        }
+    }
+
+    fn find(id: i64) -> bank_api.domain.Donor fails { bank_api.domain.DomainError } {
+        let row: DonorRow = try {
+            sql"SELECT id, name, blood_type, phone FROM donors WHERE id = ${id}".query_one<DonorRow>()?
+        } catch {
+            sql.Error.NotFound => fail bank_api.domain.DomainError.NotFound { resource: "donor" },
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to load donor" },
+        }
+        donor_from_row(row)
+    }
+}
+
+pub layer SqliteDonationRepository: bank_api.services.DonationRepository needs { sql.Db } {
+    fn stock_levels() -> Vec<bank_api.domain.StockLevel> fails { bank_api.domain.DomainError } {
+        let rows: Vec<StockRow> = try {
+            sql"SELECT d.blood_type AS blood_type, COALESCE(SUM(dn.units), 0) AS units FROM donations dn JOIN donors d ON d.id = dn.donor_id GROUP BY d.blood_type".query_as<StockRow>()?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to load inventory" },
+        }
+        let out: Vec<bank_api.domain.StockLevel> = []
+        for row in rows {
+            out.push(bank_api.domain.StockLevel {
+                blood_type: row.blood_type.clone(),
+                units: row.units,
+            })
+        }
+        out
+    }
+}
+
+pub layer SqliteBloodRequestRepository: bank_api.services.BloodRequestRepository needs { sql.Db } {
+    fn list(limit: i64, offset: i64) -> Vec<bank_api.domain.BloodRequest> fails { bank_api.domain.DomainError } {
+        let rows: Vec<BloodRequestRow> = try {
+            sql"SELECT id, patient_name, blood_type, units, status, created_at FROM blood_requests ORDER BY id LIMIT ${limit} OFFSET ${offset}".query_as<BloodRequestRow>()?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to list blood requests" },
+        }
+        let out: Vec<bank_api.domain.BloodRequest> = []
+        for row in rows { out.push(request_from_row(row)) }
+        out
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        try {
+            sql"SELECT COUNT(*) FROM blood_requests".scalar<i64>()?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to count blood requests" },
+        }
+    }
+}
+
+pub layer SqliteAuditRepository: bank_api.services.AuditRepository needs { sql.Db } {
+    fn list(limit: i64, offset: i64) -> Vec<bank_api.domain.AuditLog> fails { bank_api.domain.DomainError } {
+        let rows: Vec<AuditLogRow> = try {
+            sql"SELECT id, actor, action, entity, entity_id, details, created_at FROM audit_logs ORDER BY id LIMIT ${limit} OFFSET ${offset}".query_as<AuditLogRow>()?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to list audit logs" },
+        }
+        let out: Vec<bank_api.domain.AuditLog> = []
+        for row in rows { out.push(audit_from_row(row)) }
+        out
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        try {
+            sql"SELECT COUNT(*) FROM audit_logs".scalar<i64>()?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to count audit logs" },
+        }
+    }
+}
+
+/// SQLite write adapter: each entity mutation and its audit entry share one `BEGIN IMMEDIATE`
+/// transaction, so a failed audit insert rolls the entity write back too.
+pub layer SqliteWriteStore: bank_api.services.WriteStore needs { sql.Db } {
+    fn create_donor(
+        input: bank_api.domain.NewDonor,
+        audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.Donor fails { bank_api.domain.DomainError } {
+        let name: str = input.name
+        let blood_type: str = input.blood_type
+        let phone: str = input.phone
+        let actor: str = audit.actor
+        let action: str = audit.action
+        let entity: str = audit.entity
+        let details: str = audit.details
+        let row: DonorRow = try {
+            sql.tx_write(|mut tx: sql.Tx| -> DonorRow {
+                let inserted: DonorRow = tx.returning_one<DonorRow>(
+                    sql"INSERT INTO donors(name, blood_type, phone) VALUES($name, $blood_type, $phone) RETURNING id, name, blood_type, phone",
+                )?
+                let new_id: i64 = inserted.id
+                let _ = tx.exec(
+                    sql"INSERT INTO audit_logs(actor, action, entity, entity_id, details) VALUES($actor, $action, $entity, $new_id, $details)",
+                )?
+                inserted
+            })?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to create donor" },
+        }
+        donor_from_row(row)
+    }
+
+    fn record_donation(
+        input: bank_api.domain.NewDonation,
+        audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.Donation fails { bank_api.domain.DomainError } {
+        let donor_id: i64 = input.donor_id
+        let units: i64 = input.units
+        let actor: str = audit.actor
+        let action: str = audit.action
+        let entity: str = audit.entity
+        let details: str = audit.details
+        let row: DonationRow = try {
+            sql.tx_write(|mut tx: sql.Tx| -> DonationRow {
+                let inserted: DonationRow = tx.returning_one<DonationRow>(
+                    sql"INSERT INTO donations(donor_id, units) VALUES($donor_id, $units) RETURNING id, donor_id, units, created_at",
+                )?
+                let new_id: i64 = inserted.id
+                let _ = tx.exec(
+                    sql"INSERT INTO audit_logs(actor, action, entity, entity_id, details) VALUES($actor, $action, $entity, $new_id, $details)",
+                )?
+                inserted
+            })?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to record donation" },
+        }
+        donation_from_row(row)
+    }
+
+    fn create_request(
+        input: bank_api.domain.NewBloodRequest,
+        audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.BloodRequest fails { bank_api.domain.DomainError } {
+        let patient_name: str = input.patient_name
+        let blood_type: str = input.blood_type
+        let units: i64 = input.units
+        let actor: str = audit.actor
+        let action: str = audit.action
+        let entity: str = audit.entity
+        let details: str = audit.details
+        let row: BloodRequestRow = try {
+            sql.tx_write(|mut tx: sql.Tx| -> BloodRequestRow {
+                let inserted: BloodRequestRow = tx.returning_one<BloodRequestRow>(
+                    sql"INSERT INTO blood_requests(patient_name, blood_type, units) VALUES($patient_name, $blood_type, $units) RETURNING id, patient_name, blood_type, units, status, created_at",
+                )?
+                let new_id: i64 = inserted.id
+                let _ = tx.exec(
+                    sql"INSERT INTO audit_logs(actor, action, entity, entity_id, details) VALUES($actor, $action, $entity, $new_id, $details)",
+                )?
+                inserted
+            })?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "failed to create blood request" },
+        }
+        request_from_row(row)
+    }
+}
+
+/// SQLite readiness probe: runs a trivial query through the pooled connection.
+pub layer SqliteHealthProbe: bank_api.services.HealthProbe needs { sql.Db } {
+    fn ping() -> () fails { bank_api.domain.DomainError } {
+        let _n: i64 = try {
+            sql"SELECT 1".scalar<i64>()?
+        } catch {
+            _ => fail bank_api.domain.DomainError.Storage { message: "database is not ready" },
+        }
+    }
+}

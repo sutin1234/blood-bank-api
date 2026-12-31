@@ -1,0 +1,338 @@
+namespace bank_api.tests
+
+priv fn mw_keys() -> Vec<bank_api.api.ApiKey> {
+    [
+        bank_api.api.ApiKey {
+            token: "admin-key",
+            actor: "test-admin",
+            role: bank_api.api.Role.Admin,
+        },
+        bank_api.api.ApiKey {
+            token: "readonly-key",
+            actor: "test-readonly",
+            role: bank_api.api.Role.ReadOnly,
+        },
+    ]
+}
+
+test "auth middleware enforces bearer and api key roles and keeps docs public" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    let spec: str = bank_api.api.BankApi.Http.contract().openapi()
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Stdio.Capture,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.observability.JsonLogger,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: mw_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        swagger_ui.DocsWithConfig(spec, swagger_ui.Config { title: "Blood Bank API" }),
+        bank_api.api.JsonErrorWrap,
+        bank_api.api.AuthWrap,
+        bank_api.api.RateLimitWrap(bank_api.api.RateLimitConfig {
+            max_requests: 100u64,
+            window_ms: 60_000u64,
+        }),
+        bank_api.api.RequestLogWrap,
+        http.Call.Loopback,
+    } {
+        let health = http.call(.Get, "/health")
+        assert health.status == 200u16
+
+        let docs = http.call(.Get, "/docs")
+        assert docs.status == 200u16
+        let docs_spec = http.call(.Get, "/docs/openapi.json")
+        assert docs_spec.status == 200u16
+
+        let missing = http.call(.Get, "/api/donors")
+        assert missing.status == 401u16
+        assert missing.content_type == "application/json"
+        assert response_text(missing).contains("\"code\":\"unauthorized\"")
+        match http.Response.header(missing, "WWW-Authenticate") {
+            .Some(value) => assert value.contains("Bearer"),
+            .None => assert false,
+        }
+
+        let invalid = http.call(.Get, "/api/donors", "Authorization: Bearer nope")
+        assert invalid.status == 401u16
+
+        let bearer_admin = http.call(.Get, "/api/donors", "Authorization: Bearer admin-key")
+        assert bearer_admin.status == 200u16
+
+        let header_admin = http.call(.Get, "/api/donors", "X-API-Key: admin-key")
+        assert header_admin.status == 200u16
+
+        let read_list = http.call(.Get, "/api/donors", "Authorization: Bearer readonly-key")
+        assert read_list.status == 200u16
+
+        let read_write = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer readonly-key\r\nContent-Type: application/json",
+            r#"{"name":"Blocked","blood_type":"O+"}"#,
+        )
+        assert read_write.status == 403u16
+        assert response_text(read_write).contains("\"code\":\"forbidden\"")
+
+        let unknown = http.call(.Get, "/api/not-a-route", "Authorization: Bearer admin-key")
+        assert unknown.status == 404u16
+        assert unknown.content_type == "application/json"
+        assert response_text(unknown).contains("\"code\":\"not_found\"")
+    }
+}
+
+test "rate limiter returns 429 with retry-after and resets after the window" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Stdio.Capture,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.observability.JsonLogger,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: mw_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        bank_api.api.AuthWrap,
+        bank_api.api.RateLimitWrap(bank_api.api.RateLimitConfig {
+            max_requests: 2u64,
+            window_ms: 1000u64,
+        }),
+        bank_api.api.RequestLogWrap,
+        http.Call.Loopback,
+    } {
+        let auth = "Authorization: Bearer admin-key"
+        let first = http.call(.Get, "/api/donors", auth)
+        assert first.status == 200u16
+        match http.Response.header(first, "X-RateLimit-Limit") {
+            .Some(v) => assert v == "2",
+            .None => assert false,
+        }
+        match http.Response.header(first, "X-RateLimit-Remaining") {
+            .Some(v) => assert v == "1",
+            .None => assert false,
+        }
+
+        let second = http.call(.Get, "/api/donors", auth)
+        assert second.status == 200u16
+        match http.Response.header(second, "X-RateLimit-Remaining") {
+            .Some(v) => assert v == "0",
+            .None => assert false,
+        }
+
+        let third = http.call(.Get, "/api/donors", auth)
+        assert third.status == 429u16
+        assert third.content_type == "application/json"
+        assert response_text(third).contains("\"code\":\"rate_limited\"")
+        match http.Response.header(third, "Retry-After") {
+            .Some(v) => assert v == "1",
+            .None => assert false,
+        }
+        match http.Response.header(third, "X-RateLimit-Remaining") {
+            .Some(v) => assert v == "0",
+            .None => assert false,
+        }
+
+        let other_actor = http.call(.Get, "/api/donors", "Authorization: Bearer readonly-key")
+        assert other_actor.status == 200u16
+
+        let public = http.call(.Get, "/health")
+        assert public.status == 200u16
+
+        std.sys.Clock.Test.advance(std.time.millis(1000i64))
+
+        let reset = http.call(.Get, "/api/donors", auth)
+        assert reset.status == 200u16
+        match http.Response.header(reset, "X-RateLimit-Remaining") {
+            .Some(v) => assert v == "1",
+            .None => assert false,
+        }
+    }
+}
+
+test "request logging emits structured json for every request and response" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Stdio.Capture,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.observability.JsonLogger,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: mw_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        bank_api.api.AuthWrap,
+        bank_api.api.RateLimitWrap(bank_api.api.RateLimitConfig {
+            max_requests: 100u64,
+            window_ms: 60_000u64,
+        }),
+        bank_api.api.RequestLogWrap,
+        http.Call.Loopback,
+    } {
+        // 1. Public GET: one `http_request` line followed by one `http_response` line.
+        let first = http.call(
+            .Get,
+            "/health?probe=1",
+            "X-Request-Id: req-explicit-123\r\nUser-Agent: probe-agent",
+        )
+        assert first.status == 200u16
+        match http.Response.header(first, "X-Request-Id") {
+            .Some(v) => assert v == "req-explicit-123",
+            .None => assert false,
+        }
+        let log1 = std.sys.Stdio.Capture.stderr_text()?
+        let lines1 = std.text.split(log1, "\n")
+        assert lines1.len() == 3u64
+        assert lines1[0].contains("\"event\":\"http_request\"")
+        assert lines1[0].contains("\"ts_ms\":")
+        assert lines1[0].contains("\"level\":\"info\"")
+        assert lines1[0].contains("\"request_id\":\"req-explicit-123\"")
+        assert lines1[0].contains("\"method\":\"GET\"")
+        assert lines1[0].contains("\"path\":\"/health\"")
+        assert lines1[0].contains("\"query\":\"probe=1\"")
+        assert lines1[0].contains("\"status\":0")
+        assert lines1[0].contains("\"latency_ms\":0")
+        assert lines1[0].contains("\"actor\":\"anonymous\"")
+        assert lines1[0].contains("\"content_type\":\"\"")
+        assert lines1[0].contains("\"bytes\":0")
+        assert lines1[0].contains("\"user_agent\":\"probe-agent\"")
+
+        assert lines1[1].contains("\"event\":\"http_response\"")
+        assert lines1[1].contains("\"ts_ms\":")
+        assert lines1[1].contains("\"level\":\"info\"")
+        assert lines1[1].contains("\"request_id\":\"req-explicit-123\"")
+        assert lines1[1].contains("\"method\":\"GET\"")
+        assert lines1[1].contains("\"path\":\"/health\"")
+        assert lines1[1].contains("\"query\":\"probe=1\"")
+        assert lines1[1].contains("\"status\":200")
+        assert lines1[1].contains("\"latency_ms\":0")
+        assert lines1[1].contains("\"actor\":\"anonymous\"")
+        assert lines1[1].contains("\"content_type\":\"application/json\"")
+        assert lines1[1].contains("\"bytes\":")
+        assert lines1[1].contains("\"user_agent\":\"probe-agent\"")
+        assert lines1[2] == ""
+
+        std.sys.Stdio.Capture.clear_stderr()
+
+        // 2. Authenticated POST: request line carries body size + content type + actor;
+        //    response line carries 201 + latency + response metadata.
+        let body = "{\"name\":\"Somchai\",\"blood_type\":\"O+\",\"phone\":\"081-000-0000\"}"
+        let second = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            body,
+        )
+        assert second.status == 201u16
+        let generated: str = match http.Response.header(second, "X-Request-Id") {
+            .Some(v) => v,
+            .None => "",
+        }
+        assert generated.starts_with("req-")
+        assert generated != "req-explicit-123"
+        let log2 = std.sys.Stdio.Capture.stderr_text()?
+        let lines2 = std.text.split(log2, "\n")
+        assert lines2.len() == 3u64
+        assert lines2[0].contains("\"event\":\"http_request\"")
+        assert lines2[0].contains("\"request_id\":\"${generated}\"")
+        assert lines2[0].contains("\"method\":\"POST\"")
+        assert lines2[0].contains("\"path\":\"/api/donors\"")
+        assert lines2[0].contains("\"query\":\"\"")
+        assert lines2[0].contains("\"status\":0")
+        assert lines2[0].contains("\"actor\":\"test-admin\"")
+        assert lines2[0].contains("\"content_type\":\"application/json\"")
+        assert lines2[0].contains("\"bytes\":${body.len()}")
+        assert lines2[0].contains("\"user_agent\":\"\"")
+        assert lines2[1].contains("\"event\":\"http_response\"")
+        assert lines2[1].contains("\"request_id\":\"${generated}\"")
+        assert lines2[1].contains("\"method\":\"POST\"")
+        assert lines2[1].contains("\"path\":\"/api/donors\"")
+        assert lines2[1].contains("\"status\":201")
+        assert lines2[1].contains("\"actor\":\"test-admin\"")
+        assert lines2[1].contains("\"content_type\":\"application/json\"")
+        assert lines2[1].contains("\"bytes\":")
+
+        std.sys.Stdio.Capture.clear_stderr()
+
+        // 3. Rejected request (401): still logged as request + response, response level is warn.
+        let rejected = http.call(.Get, "/api/donors")
+        assert rejected.status == 401u16
+        let log3 = std.sys.Stdio.Capture.stderr_text()?
+        let lines3 = std.text.split(log3, "\n")
+        assert lines3.len() == 3u64
+        assert lines3[0].contains("\"event\":\"http_request\"")
+        assert lines3[0].contains("\"actor\":\"anonymous\"")
+        assert lines3[0].contains("\"status\":0")
+        assert lines3[1].contains("\"event\":\"http_response\"")
+        assert lines3[1].contains("\"level\":\"warn\"")
+        assert lines3[1].contains("\"status\":401")
+        assert lines3[1].contains("\"actor\":\"anonymous\"")
+    }
+}
+
+test "server drains and stops on a termination signal" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Signals.Test,
+        std.sys.Stdio.Capture,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.observability.JsonLogger,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: mw_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        bank_api.api.AuthWrap,
+        bank_api.api.RateLimitWrap(bank_api.api.RateLimitConfig {
+            max_requests: 100u64,
+            window_ms: 60_000u64,
+        }),
+        bank_api.api.RequestLogWrap,
+    } {
+        let listener = http.listen(0u16)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let signals = std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?
+        defer { std.sys.Signals.close(move signals) ?? () }
+        std.sys.Signals.Test.inject(std.sys.Signal.Term)
+        let ticked: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+        http.serve_on_signals(
+            listener,
+            signals,
+            http.ServeOptions { drain_ms: 200u64, tick_ms: .Some(60_000u64) },
+            |_ms: u64| -> http.TickAction {
+                let _ = ticked.fetch_add(1u64, std.sync.Ordering.AcqRel)
+                .Continue
+            },
+        )?
+        assert std.sync.Atomic.into_inner<u64>(move ticked) == 0u64
+    }
+}

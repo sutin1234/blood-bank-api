@@ -1,0 +1,252 @@
+namespace bank_api.tests
+
+priv fn audit_draft(action: str, entity: str) -> bank_api.domain.AuditDraft {
+    bank_api.domain.AuditDraft {
+        actor: "tester",
+        action: action.clone(),
+        entity: entity.clone(),
+        details: "test-details",
+    }
+}
+
+test "sqlite repositories map database failures to storage errors" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+    } {
+        sql.exec_script("DROP TABLE donations; DROP TABLE blood_requests; DROP TABLE audit_logs; DROP TABLE donors")?
+
+        let donor_list_failed = try {
+            let _ = bank_api.services.DonorRepository.list(10i64, 0i64)?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert donor_list_failed
+
+        let donor_count_failed = try {
+            let _ = bank_api.services.DonorRepository.count()?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert donor_count_failed
+
+        sql.exec_script("CREATE TABLE donors(id INTEGER PRIMARY KEY, name TEXT, blood_type TEXT, phone TEXT); INSERT INTO donors(id, name, blood_type, phone) VALUES(1, 'Malformed', 'O+', NULL)")?
+        let donor_decode_failed = try {
+            let _ = bank_api.services.DonorRepository.find(1i64)?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert donor_decode_failed
+
+        let stock_failed = try {
+            let _ = bank_api.services.DonationRepository.stock_levels()?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert stock_failed
+
+        let request_list_failed = try {
+            let _ = bank_api.services.BloodRequestRepository.list(10i64, 0i64)?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert request_list_failed
+
+        let request_count_failed = try {
+            let _ = bank_api.services.BloodRequestRepository.count()?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert request_count_failed
+
+        let audit_list_failed = try {
+            let _ = bank_api.services.AuditRepository.list(10i64, 0i64)?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert audit_list_failed
+
+        let audit_count_failed = try {
+            let _ = bank_api.services.AuditRepository.count()?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert audit_count_failed
+
+        let donor_create_failed = try {
+            let _ = bank_api.services.WriteStore.create_donor(
+                bank_api.domain.NewDonor { name: "Somchai", blood_type: "O+" },
+                audit_draft("donor.created", "donor"),
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert donor_create_failed
+
+        let donation_record_failed = try {
+            let _ = bank_api.services.WriteStore.record_donation(
+                bank_api.domain.NewDonation { donor_id: 1i64, units: 1i64 },
+                audit_draft("donation.recorded", "donation"),
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert donation_record_failed
+
+        let request_create_failed = try {
+            let _ = bank_api.services.WriteStore.create_request(
+                bank_api.domain.NewBloodRequest {
+                    patient_name: "Anan",
+                    blood_type: "B+",
+                    units: 1i64,
+                },
+                audit_draft("blood_request.created", "blood_request"),
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert request_create_failed
+
+        bank_api.services.HealthProbe.ping()?
+    }
+}
+
+test "sqlite write store rolls back entity writes when audit insert fails" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteWriteStore,
+    } {
+        sql.exec_script("DROP TABLE audit_logs")?
+        sql.exec_script("INSERT INTO donors(id, name, blood_type, phone) VALUES(1, 'Existing', 'O+', '')")?
+
+        let donor_failed = try {
+            let _ = bank_api.services.WriteStore.create_donor(
+                bank_api.domain.NewDonor { name: "Somchai", blood_type: "O+" },
+                audit_draft("donor.created", "donor"),
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert donor_failed
+        assert bank_api.services.DonorRepository.count()? == 1i64
+
+        let donation_failed = try {
+            let _ = bank_api.services.WriteStore.record_donation(
+                bank_api.domain.NewDonation { donor_id: 1i64, units: 2i64 },
+                audit_draft("donation.recorded", "donation"),
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert donation_failed
+        let stock = bank_api.services.DonationRepository.stock_levels()?
+        assert stock.len() == 0u64
+
+        let request_failed = try {
+            let _ = bank_api.services.WriteStore.create_request(
+                bank_api.domain.NewBloodRequest {
+                    patient_name: "Anan",
+                    blood_type: "B+",
+                    units: 1i64,
+                },
+                audit_draft("blood_request.created", "blood_request"),
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert request_failed
+        assert bank_api.services.BloodRequestRepository.count()? == 0i64
+    }
+}
+
+test "sqlite write store persists entity and audit row atomically" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+    } {
+        let donor = bank_api.services.WriteStore.create_donor(
+            bank_api.domain.NewDonor { name: "Somchai", blood_type: "O+", phone: "081-000-0000" },
+            audit_draft("donor.created", "donor"),
+        )?
+        assert donor.id == 1i64
+        assert bank_api.services.DonorRepository.count()? == 1i64
+
+        let listed = bank_api.services.DonorRepository.list(1i64, 0i64)?
+        assert listed.len() == 1u64
+        assert listed[0].name == "Somchai"
+        let beyond = bank_api.services.DonorRepository.list(1i64, 1i64)?
+        assert beyond.len() == 0u64
+
+        let donation = bank_api.services.WriteStore.record_donation(
+            bank_api.domain.NewDonation { donor_id: donor.id, units: 2i64 },
+            audit_draft("donation.recorded", "donation"),
+        )?
+        assert donation.donor_id == donor.id
+
+        let request = bank_api.services.WriteStore.create_request(
+            bank_api.domain.NewBloodRequest {
+                patient_name: "Anan",
+                blood_type: "B+",
+                units: 1i64,
+            },
+            audit_draft("blood_request.created", "blood_request"),
+        )?
+        assert request.id == 1i64
+        assert bank_api.services.BloodRequestRepository.count()? == 1i64
+
+        let audits = bank_api.services.AuditRepository.list(10i64, 0i64)?
+        assert audits.len() == 3u64
+        assert bank_api.services.AuditRepository.count()? == 3i64
+        assert audits[0].action == "donor.created"
+        assert audits[0].entity_id == donor.id
+        assert audits[0].actor == "tester"
+        assert audits[1].action == "donation.recorded"
+        assert audits[2].action == "blood_request.created"
+    }
+}

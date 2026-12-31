@@ -1,0 +1,46 @@
+namespace bank_api.domain
+
+@derive(std.Json, Eq, Show)
+pub struct BloodRequest {
+    pub id: i64,
+    pub patient_name: str,
+    pub blood_type: str,
+    pub units: i64,
+    pub status: str,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct NewBloodRequest {
+    pub patient_name: str,
+    pub blood_type: str,
+    pub units: i64,
+}
+
+pub fn normalize_new_blood_request(input: NewBloodRequest) -> NewBloodRequest {
+    NewBloodRequest {
+        patient_name: std.text.trim(input.patient_name),
+        blood_type: std.text.trim(input.blood_type),
+        units: input.units,
+    }
+}
+
+pub fn validate_new_blood_request(input: NewBloodRequest) -> () fails { DomainError } {
+    let patient_name: str = std.text.trim(input.patient_name)
+    if patient_name.len() == 0u64 {
+        fail DomainError.Validation { message: "patient_name is required" }
+    }
+    if patient_name.len() > 200u64 {
+        fail DomainError.Validation {
+            message: "patient_name must be at most 200 characters",
+        }
+    }
+    if !is_blood_type(std.text.trim(input.blood_type)) {
+        fail DomainError.Validation {
+            message: "invalid blood_type; expected one of A+, A-, B+, B-, AB+, AB-, O+, O-",
+        }
+    }
+    if input.units <= 0i64 {
+        fail DomainError.Validation { message: "units must be greater than 0" }
+    }
+}

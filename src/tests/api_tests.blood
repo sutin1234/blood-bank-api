@@ -1,0 +1,290 @@
+namespace bank_api.tests
+
+priv fn response_text(res: http.Response) -> str {
+    match res.body {
+        .Text(body) => body.clone(),
+        _ => "",
+    }
+}
+
+priv fn api_test_keys() -> Vec<bank_api.api.ApiKey> {
+    [
+        bank_api.api.ApiKey {
+            token: "admin-key",
+            actor: "test-admin",
+            role: bank_api.api.Role.Admin,
+        },
+        bank_api.api.ApiKey {
+            token: "readonly-key",
+            actor: "test-readonly",
+            role: bank_api.api.Role.ReadOnly,
+        },
+    ]
+}
+
+test "health endpoint returns ok" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: api_test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let res = http.call(.Get, "/health")
+        assert res.status == 200u16
+        assert res.content_type == "application/json"
+        let text = response_text(res)
+        assert text.contains("\"status\":\"ok\"")
+        assert text.contains("\"database\":\"ok\"")
+    }
+}
+
+test "donors can be created and listed" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: api_test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let auth = "Authorization: Bearer admin-key"
+        let empty = http.call(.Get, "/api/donors", auth)
+        assert empty.status == 200u16
+        let empty_text = response_text(empty)
+        assert empty_text.contains("\"items\":[]")
+        assert empty_text.contains("\"total\":0")
+        assert empty_text.contains("\"limit\":20")
+        assert empty_text.contains("\"offset\":0")
+
+        let created = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"name":"  Somchai  ","blood_type":"O+","phone":"081-000-0000"}"#,
+        )
+        assert created.status == 201u16
+        let body = response_text(created)
+        assert body.contains("\"name\":\"Somchai\"")
+        assert body.contains("\"blood_type\":\"O+\"")
+
+        let listed = http.call(.Get, "/api/donors", auth)
+        assert listed.status == 200u16
+        let list_text = response_text(listed)
+        assert list_text.contains("\"Somchai\"")
+        assert list_text.contains("\"total\":1")
+
+        let paged = http.call(.Get, "/api/donors?limit=1&offset=0", auth)
+        assert paged.status == 200u16
+        assert response_text(paged).contains("\"limit\":1")
+
+        let bad_page = http.call(.Get, "/api/donors?limit=0", auth)
+        assert bad_page.status == 400u16
+
+        let bad_query = http.call(.Get, "/api/donors?limit=abc", auth)
+        assert bad_query.status == 400u16
+
+        let bad = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"name":"Bad","blood_type":"Z+"}"#,
+        )
+        assert bad.status == 400u16
+        assert response_text(bad).contains("\"code\":\"bad_request\"")
+
+        let unknown_field = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"name":"Somchai","blood_type":"O+","admin":true}"#,
+        )
+        assert unknown_field.status == 422u16
+    }
+}
+
+test "donations update inventory" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: api_test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let auth = "Authorization: Bearer admin-key"
+        let donor = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"name":"Suda","blood_type":"A-","phone":"089-111-2222"}"#,
+        )
+        assert donor.status == 201u16
+
+        let donation = http.call(
+            .Post,
+            "/api/blood/donations",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"donor_id":1,"units":2}"#,
+        )
+        assert donation.status == 201u16
+        let body = response_text(donation)
+        assert body.contains("\"donor_id\":1")
+        assert body.contains("\"units\":2")
+
+        let inventory = http.call(.Get, "/api/blood/inventory", auth)
+        assert inventory.status == 200u16
+        let inv = response_text(inventory)
+        assert inv.contains("\"blood_type\":\"A-\"")
+        assert inv.contains("\"units\":2")
+
+        let missing = http.call(
+            .Post,
+            "/api/blood/donations",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"donor_id":99,"units":1}"#,
+        )
+        assert missing.status == 404u16
+
+        let invalid = http.call(
+            .Post,
+            "/api/blood/donations",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"donor_id":1,"units":0}"#,
+        )
+        assert invalid.status == 400u16
+
+        let audits = http.call(.Get, "/api/audit-logs", auth)
+        assert audits.status == 200u16
+        let audit_text = response_text(audits)
+        assert audit_text.contains("\"actor\":\"test-admin\"")
+        assert audit_text.contains("\"action\":\"donor.created\"")
+        assert audit_text.contains("\"action\":\"donation.recorded\"")
+        assert audit_text.contains("\"total\":2")
+    }
+}
+
+test "blood requests can be created and listed" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: api_test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let auth = "Authorization: Bearer admin-key"
+        let empty = http.call(.Get, "/api/blood/requests", auth)
+        assert empty.status == 200u16
+        assert response_text(empty).contains("\"items\":[]")
+
+        let created = http.call(
+            .Post,
+            "/api/blood/requests",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"patient_name":"Anan","blood_type":"B+","units":3}"#,
+        )
+        assert created.status == 201u16
+        let body = response_text(created)
+        assert body.contains("\"patient_name\":\"Anan\"")
+        assert body.contains("\"status\":\"pending\"")
+
+        let listed = http.call(.Get, "/api/blood/requests", auth)
+        assert listed.status == 200u16
+        assert response_text(listed).contains("\"Anan\"")
+        assert response_text(listed).contains("\"total\":1")
+
+        let invalid = http.call(
+            .Post,
+            "/api/blood/requests",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"patient_name":"","blood_type":"B+","units":3}"#,
+        )
+        assert invalid.status == 400u16
+
+        let invalid_phone = http.call(
+            .Post,
+            "/api/donors",
+            "Authorization: Bearer admin-key\r\nContent-Type: application/json",
+            r#"{"name":"Bad Phone","blood_type":"O+","phone":"call-me"}"#,
+        )
+        assert invalid_phone.status == 400u16
+    }
+}
+
+test "swagger ui and openapi spec are served beside api routes" {
+    let migs: Vec<sql.Migration> = bank_api.repositories.migrations()
+    let spec: str = bank_api.api.BankApi.Http.contract().openapi()
+    provide {
+        std.sys.Clock.Fixed,
+        sql.sqlite.MemoryWith(migrations: move migs),
+        bank_api.repositories.SqliteDonorRepository,
+        bank_api.repositories.SqliteDonationRepository,
+        bank_api.repositories.SqliteBloodRequestRepository,
+        bank_api.repositories.SqliteAuditRepository,
+        bank_api.repositories.SqliteWriteStore,
+        bank_api.repositories.SqliteHealthProbe,
+        bank_api.services.BankServiceLive,
+        bank_api.api.AuthLive(bank_api.api.AuthConfig { keys: api_test_keys() }),
+        bank_api.api.BankApiLive,
+        bank_api.api.BankApi.Http.App,
+        swagger_ui.DocsWithConfig(spec, swagger_ui.Config { title: "Blood Bank API" }),
+        bank_api.api.JsonErrorWrap,
+        http.Call.Loopback,
+    } {
+        let page = http.call(.Get, "/docs")
+        assert page.status == 200u16
+        assert page.content_type == "text/html; charset=utf-8"
+        assert response_text(page).contains("<title>Blood Bank API</title>")
+
+        let spec_res = http.call(.Get, "/docs/openapi.json")
+        assert spec_res.status == 200u16
+        let doc = response_text(spec_res)
+        assert doc.contains("\"/health\"")
+        assert doc.contains("\"/api/donors\"")
+        assert doc.contains("\"/api/blood/inventory\"")
+        assert doc.contains("\"/api/blood/donations\"")
+        assert doc.contains("\"/api/blood/requests\"")
+        assert doc.contains("\"/api/audit-logs\"")
+
+        let health = http.call(.Get, "/health", "Authorization: Bearer admin-key")
+        assert health.status == 200u16
+    }
+}

@@ -1,0 +1,112 @@
+namespace bank_api.api
+
+@derive(Copy, Eq, Show)
+pub enum Role {
+    Admin,
+    ReadOnly,
+}
+
+@derive(Eq, Show)
+pub struct ApiKey {
+    pub token: str,
+    pub actor: str,
+    pub role: Role,
+}
+
+@derive(Eq, Show)
+pub struct AuthConfig {
+    pub keys: Vec<ApiKey>,
+}
+
+/// Authentication & authorization port used by middleware, handlers and audit actor extraction.
+pub service AuthService {
+    /// Human-readable actor name for a valid API key, or `"anonymous"`.
+    fn actor(req: http.Request) -> str;
+    /// `None` when the request is allowed; `Some(error response)` for 401/403.
+    fn authorize(req: http.Request) -> Option<http.Response>;
+}
+
+/// Paths that are reachable without an API key.
+pub fn is_public_path(path: str) -> bool {
+    path == "/health" || path == "/docs" || path.starts_with("/docs/")
+}
+
+pub fn is_write_method(method: http.Method) -> bool {
+    method == http.Method.Post
+        || method == http.Method.Put
+        || method == http.Method.Patch
+        || method == http.Method.Delete
+}
+
+/// Extract API key from `Authorization: Bearer <token>` or `X-API-Key`.
+pub fn credential(req: http.Request) -> Option<str> {
+    match req.bearer() {
+        .Some(token) => return .Some(token),
+        .None => (),
+    }
+    match req.header("X-API-Key") {
+        .Some(token) => {
+            if token.len() > 0u64 {
+                .Some(token)
+            } else {
+                .None
+            }
+        },
+        .None => .None,
+    }
+}
+
+pub fn find_key(config: AuthConfig, token: str) -> Option<ApiKey> {
+    for key in config.keys {
+        if key.token == token {
+            return .Some(key.clone())
+        }
+    }
+    .None
+}
+
+/// Resolve the actor name for `req` against the configured keys.
+pub fn actor_for(config: AuthConfig, req: http.Request) -> str {
+    match credential(req) {
+        .None => "anonymous",
+        .Some(token) => match find_key(config, token) {
+            .Some(key) => key.actor.clone(),
+            .None => "anonymous",
+        },
+    }
+}
+
+pub layer AuthLive(config: AuthConfig): AuthService {
+    fn actor(req: http.Request) -> str {
+        actor_for(config, req)
+    }
+
+    fn authorize(req: http.Request) -> Option<http.Response> {
+        let path: str = http.path(req.rx.view_of(), req.head)
+        if is_public_path(path) {
+            return .None
+        }
+        let token: str = match credential(req) {
+            .Some(t) => t,
+            .None => return .Some(unauthorized_response()),
+        }
+        let key: ApiKey = match find_key(config, token) {
+            .Some(k) => k,
+            .None => return .Some(unauthorized_response()),
+        }
+        if key.role == Role.ReadOnly && is_write_method(req.method()) {
+            let forbidden: http.Response = http.Response.error_json(
+                403u16,
+                "forbidden",
+                "read-only API key cannot modify resources",
+            )
+            return .Some(forbidden)
+        }
+        .None
+    }
+}
+
+priv fn unauthorized_response() -> http.Response {
+    http.Response.error_json(401u16, "unauthorized", "missing or invalid API key")
+        .with_header("WWW-Authenticate", "Bearer realm=\"blood-bank-api\"")
+}

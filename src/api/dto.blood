@@ -1,0 +1,99 @@
+namespace bank_api.api
+
+// ── Request / response DTOs (transport contract) ────────────────────────────
+
+@derive(std.Json, Eq, Show)
+pub struct HealthResponse {
+    pub status: str,
+    pub database: str = "ok",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DonorResponse {
+    pub id: i64,
+    pub name: str,
+    pub blood_type: str,
+    pub phone: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DonorListResponse {
+    pub items: Vec<DonorResponse>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+@std.Json(deny_unknown_fields: true)
+@derive(std.Json, Eq, Show)
+pub struct CreateDonorRequest {
+    pub name: str,
+    pub blood_type: str,
+    pub phone: str = "",
+}
+
+@derive(std.Json, Eq, Show)
+pub struct DonationResponse {
+    pub id: i64,
+    pub donor_id: i64,
+    pub units: i64,
+    pub created_at: str,
+}
+
+@std.Json(deny_unknown_fields: true)
+@derive(std.Json, Eq, Show)
+pub struct CreateDonationRequest {
+    pub donor_id: i64,
+    pub units: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct InventoryResponse {
+    pub blood_type: str,
+    pub units: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BloodRequestResponse {
+    pub id: i64,
+    pub patient_name: str,
+    pub blood_type: str,
+    pub units: i64,
+    pub status: str,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct BloodRequestListResponse {
+    pub items: Vec<BloodRequestResponse>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+@std.Json(deny_unknown_fields: true)
+@derive(std.Json, Eq, Show)
+pub struct CreateBloodRequestRequest {
+    pub patient_name: str,
+    pub blood_type: str,
+    pub units: i64,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AuditLogResponse {
+    pub id: i64,
+    pub actor: str,
+    pub action: str,
+    pub entity: str,
+    pub entity_id: i64,
+    pub details: str,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct AuditLogListResponse {
+    pub items: Vec<AuditLogResponse>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}

@@ -1,0 +1,48 @@
+namespace bank_api.services
+
+/// Persistence port for donors.
+pub service DonorRepository {
+    fn list(limit: i64, offset: i64) -> Vec<bank_api.domain.Donor> fails { bank_api.domain.DomainError }
+    fn count() -> i64 fails { bank_api.domain.DomainError }
+    fn find(id: i64) -> bank_api.domain.Donor fails { bank_api.domain.DomainError }
+}
+
+/// Persistence port for donation aggregates and inventory.
+pub service DonationRepository {
+    fn stock_levels() -> Vec<bank_api.domain.StockLevel> fails { bank_api.domain.DomainError }
+}
+
+/// Persistence port for blood requests.
+pub service BloodRequestRepository {
+    fn list(limit: i64, offset: i64) -> Vec<bank_api.domain.BloodRequest> fails { bank_api.domain.DomainError }
+    fn count() -> i64 fails { bank_api.domain.DomainError }
+}
+
+/// Read port for the audit trail.
+pub service AuditRepository {
+    fn list(limit: i64, offset: i64) -> Vec<bank_api.domain.AuditLog> fails { bank_api.domain.DomainError }
+    fn count() -> i64 fails { bank_api.domain.DomainError }
+}
+
+/// Atomic write port: mutates one entity and appends its audit entry in a single transaction.
+pub service WriteStore {
+    fn create_donor(
+        input: bank_api.domain.NewDonor,
+        audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.Donor fails { bank_api.domain.DomainError }
+
+    fn record_donation(
+        input: bank_api.domain.NewDonation,
+        audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.Donation fails { bank_api.domain.DomainError }
+
+    fn create_request(
+        input: bank_api.domain.NewBloodRequest,
+        audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.BloodRequest fails { bank_api.domain.DomainError }
+}
+
+/// Database readiness probe used by the health endpoint.
+pub service HealthProbe {
+    fn ping() -> () fails { bank_api.domain.DomainError }
+}

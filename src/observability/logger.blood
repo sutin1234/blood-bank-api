@@ -1,0 +1,56 @@
+namespace bank_api.observability
+
+/// Structured log record serialized as one JSON object per line on stderr.
+/// Request/response events share this shape:
+/// - `http_request`: `status` is 0, `latency_ms` is 0, `content_type`/`bytes`/`user_agent` describe the request.
+/// - `http_response`: `content_type`/`bytes` describe the response.
+@derive(std.Json, Eq, Show)
+pub struct LogRecord {
+    pub ts_ms: i64,
+    pub level: str,
+    pub event: str,
+    pub request_id: str,
+    pub method: str,
+    pub path: str,
+    pub query: str,
+    pub status: u16,
+    pub latency_ms: u64,
+    pub actor: str,
+    pub content_type: str,
+    pub bytes: u64,
+    pub user_agent: str,
+    pub message: str,
+}
+
+/// Logging port used by HTTP middleware and startup code.
+pub service Logger {
+    fn log(record: LogRecord);
+}
+
+/// Production logger: writes one JSON line per record to stderr.
+pub layer JsonLogger: Logger needs { std.sys.Stdio } {
+    fn log(record: LogRecord) {
+        let line: str = std.json.encode(record)
+        std.sys.Stdio.eprintln(line)
+    }
+}
+
+/// Convenience constructor for startup/lifecycle records.
+pub fn lifecycle_record(ts_ms: i64, level: str, event: str, message: str) -> LogRecord {
+    LogRecord {
+        ts_ms,
+        level: level.clone(),
+        event: event.clone(),
+        request_id: "",
+        method: "",
+        path: "",
+        query: "",
+        status: 0u16,
+        latency_ms: 0u64,
+        actor: "system",
+        content_type: "",
+        bytes: 0u64,
+        user_agent: "",
+        message: message.clone(),
+    }
+}

@@ -1,0 +1,433 @@
+namespace bank_api.tests
+
+priv layer FailingDonorRepository: bank_api.services.DonorRepository {
+    fn list(_limit: i64, _offset: i64) -> Vec<bank_api.domain.Donor> fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "donor list failed" }
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "donor count failed" }
+    }
+
+    fn find(_id: i64) -> bank_api.domain.Donor fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "donor find failed" }
+    }
+}
+
+priv layer PassingDonorRepository: bank_api.services.DonorRepository {
+    fn list(limit: i64, offset: i64) -> Vec<bank_api.domain.Donor> fails { bank_api.domain.DomainError } {
+        if offset >= 1i64 { return [] }
+        [bank_api.domain.Donor { id: 1i64, name: "Test Donor", blood_type: "O+", phone: "" }]
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        1i64
+    }
+
+    fn find(id: i64) -> bank_api.domain.Donor fails { bank_api.domain.DomainError } {
+        bank_api.domain.Donor { id, name: "Test Donor", blood_type: "O+", phone: "" }
+    }
+}
+
+priv layer FailingDonationRepository: bank_api.services.DonationRepository {
+    fn stock_levels() -> Vec<bank_api.domain.StockLevel> fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "stock failed" }
+    }
+}
+
+priv layer PassingDonationRepository: bank_api.services.DonationRepository {
+    fn stock_levels() -> Vec<bank_api.domain.StockLevel> fails { bank_api.domain.DomainError } {
+        [bank_api.domain.StockLevel { blood_type: "O+", units: 3i64 }]
+    }
+}
+
+priv layer FailingBloodRequestRepository: bank_api.services.BloodRequestRepository {
+    fn list(_limit: i64, _offset: i64) -> Vec<bank_api.domain.BloodRequest> fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "request list failed" }
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "request count failed" }
+    }
+}
+
+priv layer PassingBloodRequestRepository: bank_api.services.BloodRequestRepository {
+    fn list(limit: i64, offset: i64) -> Vec<bank_api.domain.BloodRequest> fails { bank_api.domain.DomainError } {
+        if offset >= 2i64 { return [] }
+        [
+            bank_api.domain.BloodRequest {
+                id: 1i64,
+                patient_name: "Anan",
+                blood_type: "B+",
+                units: 2i64,
+                status: "pending",
+                created_at: "2026-01-01 00:00:00",
+            },
+            bank_api.domain.BloodRequest {
+                id: 2i64,
+                patient_name: "Suda",
+                blood_type: "A-",
+                units: 1i64,
+                status: "pending",
+                created_at: "2026-01-02 00:00:00",
+            },
+        ]
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        2i64
+    }
+}
+
+priv layer FailingAuditRepository: bank_api.services.AuditRepository {
+    fn list(_limit: i64, _offset: i64) -> Vec<bank_api.domain.AuditLog> fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "audit list failed" }
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "audit count failed" }
+    }
+}
+
+priv layer PassingAuditRepository: bank_api.services.AuditRepository {
+    fn list(_limit: i64, _offset: i64) -> Vec<bank_api.domain.AuditLog> fails { bank_api.domain.DomainError } {
+        [bank_api.domain.AuditLog {
+            id: 1i64,
+            actor: "tester",
+            action: "donor.created",
+            entity: "donor",
+            entity_id: 1i64,
+            details: "blood_type=O+",
+            created_at: "2026-01-01 00:00:00",
+        }]
+    }
+
+    fn count() -> i64 fails { bank_api.domain.DomainError } {
+        1i64
+    }
+}
+
+priv layer FailingWriteStore: bank_api.services.WriteStore {
+    fn create_donor(
+        _input: bank_api.domain.NewDonor,
+        _audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.Donor fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "donor create failed" }
+    }
+
+    fn record_donation(
+        _input: bank_api.domain.NewDonation,
+        _audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.Donation fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "donation record failed" }
+    }
+
+    fn create_request(
+        _input: bank_api.domain.NewBloodRequest,
+        _audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.BloodRequest fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "request create failed" }
+    }
+}
+
+priv layer PassingWriteStore: bank_api.services.WriteStore {
+    fn create_donor(
+        input: bank_api.domain.NewDonor,
+        audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.Donor fails { bank_api.domain.DomainError } {
+        if audit.actor.len() == 0u64 {
+            fail bank_api.domain.DomainError.Validation { message: "actor must be resolved" }
+        }
+        bank_api.domain.Donor {
+            id: 1i64,
+            name: input.name.clone(),
+            blood_type: input.blood_type.clone(),
+            phone: input.phone.clone(),
+        }
+    }
+
+    fn record_donation(
+        input: bank_api.domain.NewDonation,
+        _audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.Donation fails { bank_api.domain.DomainError } {
+        bank_api.domain.Donation {
+            id: 1i64,
+            donor_id: input.donor_id,
+            units: input.units,
+            created_at: "2026-01-01 00:00:00",
+        }
+    }
+
+    fn create_request(
+        input: bank_api.domain.NewBloodRequest,
+        _audit: bank_api.domain.AuditDraft,
+    ) -> bank_api.domain.BloodRequest fails { bank_api.domain.DomainError } {
+        bank_api.domain.BloodRequest {
+            id: 1i64,
+            patient_name: input.patient_name.clone(),
+            blood_type: input.blood_type.clone(),
+            units: input.units,
+            status: "pending",
+            created_at: "2026-01-01 00:00:00",
+        }
+    }
+}
+
+priv layer FailingHealthProbe: bank_api.services.HealthProbe {
+    fn ping() -> () fails { bank_api.domain.DomainError } {
+        fail bank_api.domain.DomainError.Storage { message: "database down" }
+    }
+}
+
+priv layer PassingHealthProbe: bank_api.services.HealthProbe {
+    fn ping() -> () fails { bank_api.domain.DomainError } {
+        ()
+    }
+}
+
+test "application propagates repository failures" {
+    provide {
+        FailingDonorRepository,
+        FailingDonationRepository,
+        FailingBloodRequestRepository,
+        FailingAuditRepository,
+        FailingWriteStore,
+        FailingHealthProbe,
+        bank_api.services.BankServiceLive,
+    } {
+        let list_failed = try {
+            let _ = bank_api.services.BankService.list_donors(.None, .None)?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert list_failed
+
+        let create_donor_failed = try {
+            let _ = bank_api.services.BankService.create_donor(
+                bank_api.domain.NewDonor { name: "Somchai", blood_type: "O+" },
+                "tester",
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert create_donor_failed
+
+        let inventory_failed = try {
+            let _ = bank_api.services.BankService.inventory()?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert inventory_failed
+
+        let record_failed = try {
+            let _ = bank_api.services.BankService.record_donation(
+                bank_api.domain.NewDonation { donor_id: 1i64, units: 1i64 },
+                "tester",
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert record_failed
+
+        let list_requests_failed = try {
+            let _ = bank_api.services.BankService.list_requests(.None, .None)?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert list_requests_failed
+
+        let create_request_failed = try {
+            let _ = bank_api.services.BankService.create_request(
+                bank_api.domain.NewBloodRequest {
+                    patient_name: "Anan",
+                    blood_type: "B+",
+                    units: 1i64,
+                },
+                "tester",
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert create_request_failed
+
+        let audit_failed = try {
+            let _ = bank_api.services.BankService.list_audit_logs(.None, .None)?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert audit_failed
+
+        let health_failed = try {
+            bank_api.services.BankService.health()?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert health_failed
+    }
+}
+
+test "application propagates donation record failure after donor exists" {
+    provide {
+        PassingDonorRepository,
+        FailingDonationRepository,
+        FailingBloodRequestRepository,
+        FailingAuditRepository,
+        FailingWriteStore,
+        PassingHealthProbe,
+        bank_api.services.BankServiceLive,
+    } {
+        let failed = try {
+            let _ = bank_api.services.BankService.record_donation(
+                bank_api.domain.NewDonation { donor_id: 7i64, units: 2i64 },
+                "tester",
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Storage { .. } => true,
+            _ => false,
+        }
+        assert failed
+    }
+}
+
+test "application rejects invalid input before touching repositories" {
+    provide {
+        PassingDonorRepository,
+        FailingDonationRepository,
+        FailingBloodRequestRepository,
+        FailingAuditRepository,
+        FailingWriteStore,
+        PassingHealthProbe,
+        bank_api.services.BankServiceLive,
+    } {
+        let bad_donor = try {
+            let _ = bank_api.services.BankService.create_donor(
+                bank_api.domain.NewDonor { name: "   ", blood_type: "O+" },
+                "tester",
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Validation { .. } => true,
+            _ => false,
+        }
+        assert bad_donor
+
+        let bad_donation = try {
+            let _ = bank_api.services.BankService.record_donation(
+                bank_api.domain.NewDonation { donor_id: 1i64, units: 0i64 },
+                "tester",
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Validation { .. } => true,
+            _ => false,
+        }
+        assert bad_donation
+
+        let bad_request = try {
+            let _ = bank_api.services.BankService.create_request(
+                bank_api.domain.NewBloodRequest {
+                    patient_name: "",
+                    blood_type: "B+",
+                    units: 1i64,
+                },
+                "tester",
+            )?
+            false
+        } catch {
+            bank_api.domain.DomainError.Validation { .. } => true,
+            _ => false,
+        }
+        assert bad_request
+
+        let bad_page = try {
+            let _ = bank_api.services.BankService.list_donors(.Some(500i64), .None)?
+            false
+        } catch {
+            bank_api.domain.DomainError.Validation { .. } => true,
+            _ => false,
+        }
+        assert bad_page
+    }
+}
+
+test "application paginates donors, requests and audit logs" {
+    provide {
+        PassingDonorRepository,
+        PassingDonationRepository,
+        PassingBloodRequestRepository,
+        PassingAuditRepository,
+        PassingWriteStore,
+        PassingHealthProbe,
+        bank_api.services.BankServiceLive,
+    } {
+        bank_api.services.BankService.health()?
+
+        let donors = bank_api.services.BankService.list_donors(.Some(5i64), .Some(0i64))?
+        assert donors.total == 1i64
+        assert donors.limit == 5i64
+        assert donors.offset == 0i64
+        assert donors.items.len() == 1u64
+
+        let default_donors = bank_api.services.BankService.list_donors(.None, .None)?
+        assert default_donors.limit == 20i64
+        assert default_donors.offset == 0i64
+
+        let empty_page = bank_api.services.BankService.list_donors(.None, .Some(10i64))?
+        assert empty_page.items.len() == 0u64
+        assert empty_page.total == 1i64
+
+        let requests = bank_api.services.BankService.list_requests(.Some(2i64), .Some(1i64))?
+        assert requests.total == 2i64
+        assert requests.limit == 2i64
+        assert requests.offset == 1i64
+
+        let audit = bank_api.services.BankService.list_audit_logs(.None, .None)?
+        assert audit.total == 1i64
+        assert audit.items.len() == 1u64
+        assert audit.items[0].actor == "tester"
+
+        let inventory = bank_api.services.BankService.inventory()?
+        assert inventory.len() == 8u64
+
+        let created = bank_api.services.BankService.create_donor(
+            bank_api.domain.NewDonor { name: "  Somchai  ", blood_type: " O+ ", phone: " 081-000-0000 " },
+            "",
+        )?
+        assert created.name == "Somchai"
+        assert created.blood_type == "O+"
+        assert created.phone == "081-000-0000"
+
+        let donation = bank_api.services.BankService.record_donation(
+            bank_api.domain.NewDonation { donor_id: 1i64, units: 2i64 },
+            "tester",
+        )?
+        assert donation.units == 2i64
+
+        let request = bank_api.services.BankService.create_request(
+            bank_api.domain.NewBloodRequest {
+                patient_name: "  Anan ",
+                blood_type: "B+",
+                units: 2i64,
+            },
+            "tester",
+        )?
+        assert request.patient_name == "Anan"
+    }
+}

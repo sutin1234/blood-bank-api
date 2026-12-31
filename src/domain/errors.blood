@@ -1,0 +1,10 @@
+namespace bank_api.domain
+
+/// Errors raised by domain rules, application use cases and repository ports.
+/// Transport adapters map these to protocol-level responses.
+@derive(Eq, Show)
+pub enum DomainError {
+    NotFound { resource: str },
+    Validation { message: str },
+    Storage { message: str },
+}

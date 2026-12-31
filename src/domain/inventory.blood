@@ -1,0 +1,28 @@
+namespace bank_api.domain
+
+/// Aggregated stock for one blood type, as returned by a repository.
+@derive(Eq, Show)
+pub struct StockLevel {
+    pub blood_type: str,
+    pub units: i64,
+}
+
+/// Public inventory row; includes every supported blood type even when stock is zero.
+@derive(std.Json, Eq, Show)
+pub struct InventoryItem {
+    pub blood_type: str,
+    pub units: i64,
+}
+
+/// Expand sparse repository aggregates into the complete, ordered inventory view.
+pub fn inventory_items(stock: Vec<StockLevel>) -> Vec<InventoryItem> {
+    let out: Vec<InventoryItem> = []
+    for blood_type in blood_types() {
+        let units: i64 = 0i64
+        for row in stock {
+            if row.blood_type == blood_type { units = row.units }
+        }
+        out.push(InventoryItem { blood_type: blood_type.clone(), units })
+    }
+    out
+}
